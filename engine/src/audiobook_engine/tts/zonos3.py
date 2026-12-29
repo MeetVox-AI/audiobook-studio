@@ -141,11 +141,14 @@ class Zonos3Engine:
             import mlx.core as mx
 
             mx.random.seed(seed)
-        common = {"lang_code": lang, "speed": speed, "temperature": self.temperature, "top_k": self.top_k,
+        from .zonos3_batch import library_speed
+
+        common = {"lang_code": lang, "temperature": self.temperature, "top_k": self.top_k,
                   "top_p": self.top_p, "repetition_penalty": self.repetition_penalty,
                   "text_normalization": False}
         out = []
         for text in texts:
+            common["speed"] = library_speed(text, speed, lang)
             if voice.ref_audio:
                 # The clip is analysed once: given the path, the library would do it again for every passage.
                 results = self.model.generate(text=text, speaker_embedding=self._embedding(voice), **common)
@@ -178,6 +181,6 @@ class Zonos3Engine:
 
         if self._decoder is None:
             self._decoder = BatchDecoder(self.model, _stream_batch())
-        yield from self._decoder.stream(texts, self._embedding(voice), speed=speed, temperature=self.temperature,
+        yield from self._decoder.stream(texts, self._embedding(voice), lang=lang, speed=speed, temperature=self.temperature,
                                         top_k=self.top_k, top_p=self.top_p,
                                         repetition_penalty=self.repetition_penalty)

@@ -266,11 +266,12 @@ def test_zonos3_presets_cover_nine_languages_and_cloning_fills_the_rest():
 def test_zonos3_synthesises_with_the_preset_language_and_speed():
     engine = get_engine("zonos3")
     model = engine.model = FakeZonos3Model()
-    out = engine.synthesize(["Bonjour.", "Encore."], VoiceChoice("gaspard"), "fr", speed=1.2)
+    texts = ["Il ferma la porte et attendit que le bruit cesse. " * 4, "Elle regarda la mer sans rien dire. " * 5]
+    out = engine.synthesize(texts, VoiceChoice("gaspard"), "fr", speed=1.2)  # long: the plain speed
     assert [a.size for a in out] == [441, 441]
     assert [c["voice"] for c in model.calls] == ["gaspard", "gaspard"]
     for call in model.calls:
-        assert call["lang_code"] == "fr" and call["speed"] == 1.2
+        assert call["lang_code"] == "fr" and call["speed"] == pytest.approx(1.2)
         assert call["text_normalization"] is False        # the engine normalises text itself
 
 

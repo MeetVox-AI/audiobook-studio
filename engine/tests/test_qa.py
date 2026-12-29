@@ -125,3 +125,29 @@ def test_text_with_nothing_comparable_gets_no_verdict():
     s = score("Ἐν ἀρχῇ ἦν ὁ λόγος.", "En arche en ho logos", "en")
     assert s.chars == 0 and not s.bad
     assert score("Chapter one.", "", "en").bad  # comparable text with nothing heard is still bad
+
+
+def test_words_the_narrator_made_up_after_a_title_are_caught():
+    for text, heard, lang in [("The Harbour.", "The Harbour, Senbay.", "en"), ("The Wheel.", "The wheel. My wheel.", "en"),
+                              ("The Storm.", "The storm. The storm.", "en"), ("Le phare.", "Le phare. Raux.", "fr"),
+                              ("The Letter.", "The letter in Bend, Ife.", "en"), ("Yes.", "Thank you.", "en")]:
+        assert score(text, heard, lang).bad, heard
+    for text, heard, lang in [("The Harbour.", "The harbor.", "en"), ("Homecoming.", "Home coming.", "en"),
+                              ("Marée basse.", "Marais basse.", "fr"), ("Siobhan.", "Shivawn.", "en"),
+                              ("Chapter Twelve.", "Chapter 12.", "en"), ("Deux.", "D", "fr")]:
+        assert not score(text, heard, lang).bad, heard
+
+
+def test_an_extra_word_after_a_title_is_blamed_on_the_title_when_heard_with_its_neighbours():
+    texts = ["The Harbour.", "The harbour was quiet that morning, and the boats lay still against the wall."]
+    s = score_packed(texts, "The Harbour, Senbay. " + texts[1], "en")
+    assert s[0].bad and not s[1].bad
+
+
+def test_tiny_passages_checked_under_the_old_rule_are_checked_once_more():
+    from audiobook_engine.pipeline import _check_due
+
+    now = score("The Harbour.", "The harbour.", "en").to_json()
+    before = {k: v for k, v in now.items() if k != "short_check"}
+    assert _check_due(None) and _check_due(before) and not _check_due(now)
+    assert not _check_due({"bad": False, "chosen": True}) and not _check_due({**before, "chars": 40})

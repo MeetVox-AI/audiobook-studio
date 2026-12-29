@@ -23,7 +23,31 @@ _SILENCE_FRAMES = 3      # generate()'s silence_prefill_frames
 _SPEAKING_RATE = 15.193  # generate()'s speaking_rate at speed 1.0
 _MAX_FRAMES = 2000       # generate()'s default budget
 _KV_BLOCK = 256
+_PAUSES_S = 0.6          # silence around a passage, whatever its length
+SHORT_S = 7.0            # passages up to this long are told how fast to speak
+# Measured on long passages, in UTF-8 bytes per second: letters outside the Latin alphabet take 2 or 3 bytes.
+_NATURAL_RATE = {"ru": 24.9, "hi": 36.0, "ko": 20.0, "ar": 18.9}
 _WINDOW = 96             # repetition window
+
+
+def speaking_rate(text: str, speed: float, lang: str) -> float | None:
+    """UTF-8 bytes per second to ask for; None leaves the pace to the model.
+
+    With little text and no rate the model talks on: "The Harbour." became "The Harbour, Senbay." (extra words in
+    a third of short titles, and in half of the short sentences of one cloned French voice). One rate for every
+    length would cut short lines off, because most of their time is the pause around them.
+    """
+    natural = _NATURAL_RATE.get(lang, _SPEAKING_RATE)
+    seconds = len(text.encode()) / natural
+    if seconds <= SHORT_S:
+        return speed * natural * seconds / (_PAUSES_S + seconds)
+    return natural * speed if speed != 1.0 else None
+
+
+def library_speed(text: str, speed: float, lang: str) -> float:
+    """The `speed` that makes mlx-audio's generate() use the same speaking rate."""
+    rate = speaking_rate(text, speed, lang)
+    return 1.0 if rate is None else rate / _SPEAKING_RATE
 
 
 class _BatchBackbone(_bb.Backbone):
@@ -136,9 +160,10 @@ class BatchDecoder:
 
     # -- prompt ---------------------------------------------------------------------------------
 
-    def _prompt(self, text: str, embedding: np.ndarray, speed: float):
+    def _prompt(self, text: str, embedding: np.ndarray, speed: float, lang: str):
         c = self.c
-        buckets = condition_ids(c, values={"speaking_rate": _SPEAKING_RATE * speed} if speed != 1.0 else None)
+        rate = speaking_rate(text, speed, lang)
+        buckets = condition_ids(c, values={"speaking_rate": rate} if rate is not None else None)
         tokens = self.model._tokenizer.encode(text)
         rows = mx.full((1 + c.condition_count + len(tokens), c.n_codebooks + 1), c.audio_pad_id, mx.int32)
         rows[:, -1] = c.text_vocab
@@ -185,7 +210,7 @@ class BatchDecoder:
 
     # -- loop -----------------------------------------------------------------------------------
 
-    def stream(self, texts: list[str], embedding: np.ndarray, *, speed: float, temperature: float, top_k: int,
+    def stream(self, texts: list[str], embedding: np.ndarray, *, lang: str, speed: float, temperature: float, top_k: int,
                top_p: float, repetition_penalty: float,
                on_step: Callable[[int], None] | None = None) -> Iterator[tuple[int, np.ndarray]]:
         """Yields (index in texts, audio) as passages finish: roughly, not exactly, in order."""
@@ -213,7 +238,7 @@ class BatchDecoder:
                 index = next(queue, None)
                 if index is None:
                     break
-                state, row_logits, silence, budget = self._prompt(texts[index], embedding, speed)
+                state, row_logits, silence, budget = self._prompt(texts[index], embedding, speed, lang)
                 slot = _Slot(index, state.position, budget)
                 cap = _round_up(max([s.length for s in slots] + [slot.length]) + 1)
                 if kv:

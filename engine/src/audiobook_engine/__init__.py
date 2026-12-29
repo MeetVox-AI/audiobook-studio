@@ -13,7 +13,9 @@ import os
 #   3: the larger reference-voice library (36 French narrators, ~30 for most languages) and partial downloads
 #      (`source_bytes`): an older engine would keep showing the old, short voice list
 #   4: ZONOS3-Mini (default narrator), VoxCPM2 (studio cloning) and the Qwen3-ASR quality check
-API_VERSION = 5
+#   5: faster narration, sentence fixes, pronunciations and models kept in the app's own folder
+#   6: no made-up words after short titles: an older engine would keep adding them
+API_VERSION = 6
 
 # Hugging Face's download library sends anonymous usage information unless told otherwise; DO_NOT_TRACK is the
 # cross-tool convention. setdefault: a person who set these on purpose keeps their choice.

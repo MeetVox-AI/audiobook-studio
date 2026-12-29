@@ -36,6 +36,7 @@ from .cache import ChunkCache, chunk_key
 from .ingest import read_book
 from .models import Book, IngestError
 from .perf import RateTracker, save_rate, saved_rate
+from .qa.verify import MIN_CHARS_FOR_RATE, SHORT_CHECK_VERSION
 from .textproc.normalize import NORMALIZER_VERSION, Rules, normalize_paragraph, normalize_section
 from .textproc.segment import Chunk, chunk_section, split_sentences
 from .tts import EngineError, VoiceChoice, default_preset, get_engine, limit_freed_memory, specs
@@ -295,6 +296,16 @@ CHECK_GAP_S = 0.6
 CHECK_MAX_WAIT_S = 15.0
 
 
+def _check_due(qa: dict | None) -> bool:
+    """True when the narration was never checked, or when made-up words in tiny passages were still let through."""
+    if qa is None:
+        return True
+    if qa.get("chosen"):  # the person listened and decided
+        return False
+    return (0 < qa.get("chars", MIN_CHARS_FOR_RATE) < MIN_CHARS_FOR_RATE
+            and qa.get("short_check", 0) < SHORT_CHECK_VERSION)
+
+
 class Synthesizer:
     """Wraps an engine with caching, validation and repair."""
 
@@ -446,7 +457,7 @@ class Synthesizer:
         return audios, issues_all
 
     def needs_check(self, chunk: Chunk) -> bool:
-        return self.verifier is not None and self.cache.qa(self.key(chunk.text)) is None
+        return self.verifier is not None and _check_due(self.cache.qa(self.key(chunk.text)))
 
     def _store(self, c: Chunk, audio: np.ndarray, issues: list[str], qa: dict | None) -> None:
         k = self.key(c.text)
@@ -517,7 +528,8 @@ class Synthesizer:
                 gap = np.zeros(int(0.2 * sr), dtype=np.float32)
                 yield np.concatenate([x for p in pieces for x in (p, gap)][:-1])
             return
-        for seed in (11, 23):
+        # A word or two takes no time to read again, and is where a narrator most often adds words of its own.
+        for seed in (11, 23) if chunk.chars >= MIN_CHARS_FOR_RATE else (11, 23, 37, 53, 71):
             yield self.engine.synthesize([chunk.text], self.voice, self.lang, self.native_speed, seed=seed)[0]
 
     def _repair(self, chunk: Chunk, audio: np.ndarray, issues: list[str]) -> tuple[np.ndarray, list[str]]:
@@ -738,7 +750,7 @@ def _needs_gpu(prep: Prepared, opts: ConvertOptions) -> bool:
     for p in prep.plans:
         for c in p.chunks:
             k = synth.key(c.text)
-            if not synth.cache.has(k) or (checks and synth.cache.qa(k) is None):
+            if not synth.cache.has(k) or (checks and _check_due(synth.cache.qa(k))):
                 return True
     return False
 
