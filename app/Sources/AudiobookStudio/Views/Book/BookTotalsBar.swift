@@ -39,6 +39,9 @@ struct BookTotalsBar: View {
     /// A banner floating just above the glass bar, on a solid surface so its text never sits on glass.
     private func floatingBanner(_ banner: some View) -> some View {
         banner
+            // The window measures its minimum size with no width at all: without a floor the text wraps to
+            // one word per line, more than 1000 pt tall, and pushes the sidebar out of the window.
+            .frame(minWidth: 440)
             .background(Theme.surface, in: .smooth(Theme.Radius.tile))
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 14, y: 4)
             .padding(.horizontal, Theme.Space.l)
@@ -107,10 +110,15 @@ struct BookTotalsBar: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let title = blocker.fixTitle, let destination = blocker.fixDestination {
-                    Button(title) { model.selection = destination }
-                        .bookCardButton()
-                        .controlSize(.small)
-                        .accessibilityLabel(title.replacingOccurrences(of: "…", with: ""))
+                    Group {
+                        switch destination {
+                        case .voices: Button(title) { model.selection = .voices }
+                        case .models: SettingsButton(title, section: .models)
+                        }
+                    }
+                    .bookCardButton()
+                    .controlSize(.small)
+                    .accessibilityLabel(title.replacingOccurrences(of: "…", with: ""))
                 }
             }
         }

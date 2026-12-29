@@ -188,6 +188,10 @@ private func fixtureMonitor(until stop: ((EngineEvent) -> Bool)? = nil) throws -
     let items = JobResultSummary.items(done)
     #expect(items.map(\.label) == ["Audio length", "Chapters", "File size", "Conversion time", "Speed", "Flagged chunks"])
     #expect(items.map(\.value) == ["17 min", "3", "8.4 MB", "5 min", Formatters.realtime(3.25), "0"])
+    // Rebuilt after a correction: the few seconds it took say nothing about the narration speed.
+    var rebuilt = done
+    rebuilt.synthChars = 0
+    #expect(JobResultSummary.items(rebuilt).map(\.label) == ["Audio length", "Chapters", "File size", "Flagged chunks"])
     #expect(JobResultSummary.freedWork(done) == "Freed 26.4 MB of temporary chapter files.")
     var noFreed = done
     noFreed.freedWorkMb = nil
@@ -235,7 +239,7 @@ private func fixtureMonitor(until stop: ((EngineEvent) -> Bool)? = nil) throws -
 @Test func diskSpaceProbe() throws {
     let models = try Fixtures.decode("models_list.json", as: ModelList.self).models
     #expect(OpsDiskSpace.modelsFolder(for: models).path == models[0].parts[0].path)
-    #expect(OpsDiskSpace.modelsFolder(for: []).path.hasSuffix("/.cache/huggingface/hub"))
+    #expect(OpsDiskSpace.modelsFolder(for: []).path.hasSuffix("/Application Support/AudiobookStudio/models"))
     // A folder that does not exist yet is measured on its nearest existing parent.
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent("ops-\(UUID().uuidString)/a/b")
     let free = try #require(OpsDiskSpace.availableBytes(at: missing))

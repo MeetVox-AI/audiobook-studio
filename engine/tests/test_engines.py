@@ -128,6 +128,10 @@ class FakeZonos3Model:
         self.calls.append({"text": text, **kwargs})
         yield types.SimpleNamespace(audio=np.ones(441, np.float32), sample_rate=self.sample_rate)
 
+    def extract_speaker_embedding(self, path):
+        self.analysed = [*getattr(self, "analysed", []), path]
+        return np.ones(192, np.float32)
+
 
 class FakeVoxCPM2Model:
     """mlx-audio VoxCPM2 Model: generate() yields the finished 48 kHz clip."""
@@ -270,12 +274,19 @@ def test_zonos3_synthesises_with_the_preset_language_and_speed():
         assert call["text_normalization"] is False        # the engine normalises text itself
 
 
-def test_zonos3_clones_from_a_clip_without_a_transcript():
+def test_zonos3_clones_from_a_clip_without_a_transcript_and_analyses_it_once(tmp_path):
     engine = get_engine("zonos3")
     model = engine.model = FakeZonos3Model()
-    engine.synthesize(["Салют."], VoiceChoice(ref_audio="clip.wav"), "ru")
-    assert model.calls[0]["ref_audio"] == "clip.wav"
-    assert "voice" not in model.calls[0] or model.calls[0]["voice"] is None
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"one")
+    voice = VoiceChoice(ref_audio=str(clip))
+    engine.synthesize(["Салют.", "Ещё."], voice, "ru")
+    engine.synthesize(["Да."], voice, "ru")
+    assert model.analysed == [str(clip)]
+    assert all(c["speaker_embedding"].shape == (192,) and not c.get("voice") for c in model.calls)
+    clip.write_bytes(b"another recording")  # "Change recording" keeps the path
+    engine.synthesize(["Нет."], voice, "ru")
+    assert len(model.analysed) == 2
 
 
 def test_voxcpm2_is_clone_only_and_uses_the_clip_for_every_chunk():
@@ -580,3 +591,67 @@ def test_voxtral_load_fails_fast_without_mistral_common(monkeypatch, fake_loader
 
 def test_voxtral_speech_check_passes_with_the_declared_mistral_common():
     voxtral_mod._check_speech_tokenizer()  # the installed mistral-common[audio]>=1.12 (pyproject.toml)
+
+
+def test_fish_reads_passages_of_similar_length_together_and_analyses_the_clip_once(monkeypatch):
+    from audiobook_engine.tts import fish
+
+    texts = ["x" * n for n in (300, 20, 290, 30, 310, 25)]
+    assert list(fish.similar_lengths(texts, 3, 6)) == [[2, 0, 4], [1, 5, 3]]
+    assert sorted(i for g in fish.similar_lengths(texts * 9, 4, 8) for i in g) == list(range(54))
+    analysed, batches = [], []
+
+    class Model:
+        sample_rate = 44100
+
+        def _prepare_reference_prompt(self, audio, text):
+            analysed.append(text)
+            return [text], [audio]
+
+        def batch_generate(self, texts, ref_audios, ref_texts, **kwargs):
+            batches.append(texts)
+            for i in reversed(range(len(texts))):
+                self._prepare_reference_prompt(ref_audios[i], ref_texts[i])
+                yield types.SimpleNamespace(sequence_idx=i, audio=np.full(len(texts[i]), 0.1, np.float32))
+
+    engine = get_engine("fish")
+    engine.model = Model()
+    engine._analyse_clips_once()
+    monkeypatch.setattr(engine, "_ref", lambda path, clip=object(): clip)
+    out = dict(engine.stream(texts, VoiceChoice(ref_audio="clip.wav", ref_text="hello"), "en"))
+    assert [out[i].size for i in range(6)] == [len(t) for t in texts]
+    assert len(batches) == 1 and analysed == ["hello"]
+
+
+def test_fish_turns_a_batch_into_sound_one_passage_at_a_time():
+    """A whole batch at once took 43 GB."""
+    import mlx.core as mx
+
+    decoded = []
+
+    class Model:
+        def _decode_codes(self, codes):
+            decoded.append(codes.shape)
+            return mx.zeros(codes.shape[1] * 10)
+
+        def _decode_codes_batch(self, codes_list):
+            raise AssertionError("decoded together")
+
+    engine = get_engine("fish")
+    engine.model = Model()
+    engine._decode_one_at_a_time()
+    out = engine.model._decode_codes_batch([mx.zeros((10, 5)), mx.zeros((10, 9))])
+    assert [a.shape for a in out] == [(50,), (90,)] and decoded == [(10, 5), (10, 9)]
+
+
+def test_freed_memory_is_capped():
+    import mlx.core as mx
+
+    from audiobook_engine.tts import base, limit_freed_memory
+
+    before = mx.set_cache_limit(0)
+    try:
+        limit_freed_memory()
+        assert mx.set_cache_limit(0) == base.FREED_MEMORY_KEPT
+    finally:
+        mx.set_cache_limit(before)

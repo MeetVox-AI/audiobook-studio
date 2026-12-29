@@ -17,7 +17,9 @@ to an installed reference voice and clones it (see VoiceSelection.suggested).
 
 from __future__ import annotations
 
+import os
 import time
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -57,6 +59,21 @@ _VOICES = [
 ]
 
 
+# Passages decoded together. Measured on an M4 Pro: the weights and state stay under 5 GB at 16. Smaller Macs get
+# fewer, to leave room for the speech check and the person's other apps.
+STREAM_BATCH = 16
+STREAM_BATCH_SMALL = 8
+SMALL_MAC_BYTES = 20e9
+
+
+def _stream_batch() -> int:
+    try:
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (OSError, ValueError):
+        return STREAM_BATCH_SMALL
+    return STREAM_BATCH if ram > SMALL_MAC_BYTES else STREAM_BATCH_SMALL
+
+
 def _voice(row: tuple) -> Voice:
     preset, name, lang, gender, accent, *note = row
     return Voice(preset, name, lang, gender, accent, note[0] if note else "")
@@ -71,7 +88,7 @@ SPEC = EngineSpec(
     noncommercial=False,
     chunk_cap={c: round(400 * lang.chunk_scale) for c, lang in _languages.LANGUAGES.items()},
     min_chunk=12,
-    batch_size=1,  # generate() takes one text; the pipeline batches for engines that support it
+    batch_size=1,  # for synthesize(); a conversion uses stream(), which decodes STREAM_BATCH passages together
     supports_presets=True,
     supports_cloning=True,
     supports_speed=True,
@@ -94,6 +111,8 @@ class Zonos3Engine:
 
     def __init__(self):
         self.model = None
+        self._embeddings: dict[tuple, np.ndarray] = {}
+        self._decoder = None
 
     @property
     def sample_rate(self) -> int:
@@ -128,9 +147,37 @@ class Zonos3Engine:
         out = []
         for text in texts:
             if voice.ref_audio:
-                results = self.model.generate(text=text, ref_audio=voice.ref_audio, **common)
+                # The clip is analysed once: given the path, the library would do it again for every passage.
+                results = self.model.generate(text=text, speaker_embedding=self._embedding(voice), **common)
             else:
                 results = self.model.generate(text=text, voice=voice.preset, **common)
             parts = [np.asarray(r.audio, np.float32).reshape(-1) for r in results]
             out.append(np.concatenate(parts) if parts else np.zeros(0, np.float32))
         return out
+
+    def _embedding(self, voice: VoiceChoice) -> np.ndarray:
+        if voice.ref_audio:
+            st = os.stat(voice.ref_audio)
+            key = (voice.ref_audio, st.st_mtime_ns, st.st_size)
+        else:
+            key = (voice.preset,)
+        if key not in self._embeddings:
+            if voice.ref_audio:
+                self._embeddings[key] = self.model.extract_speaker_embedding(voice.ref_audio)
+            else:
+                self._embeddings[key] = self.model._embedding(voice.preset, None, None)
+        return self._embeddings[key]
+
+    def stream(self, texts: list[str], voice: VoiceChoice, lang: str,
+               speed: float = 1.0) -> Iterator[tuple[int, np.ndarray]]:
+        """(index, audio) for every text, as passages finish; several are decoded together."""
+        if self.model is None:
+            raise EngineError("Model not loaded")
+        check_preset(self.spec, voice)
+        from .zonos3_batch import BatchDecoder
+
+        if self._decoder is None:
+            self._decoder = BatchDecoder(self.model, _stream_batch())
+        yield from self._decoder.stream(texts, self._embedding(voice), speed=speed, temperature=self.temperature,
+                                        top_k=self.top_k, top_p=self.top_p,
+                                        repetition_penalty=self.repetition_penalty)

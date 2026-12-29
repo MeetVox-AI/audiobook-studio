@@ -13,12 +13,20 @@ import os
 #   3: the larger reference-voice library (36 French narrators, ~30 for most languages) and partial downloads
 #      (`source_bytes`): an older engine would keep showing the old, short voice list
 #   4: ZONOS3-Mini (default narrator), VoxCPM2 (studio cloning) and the Qwen3-ASR quality check
-API_VERSION = 4
+API_VERSION = 5
 
 # Hugging Face's download library sends anonymous usage information unless told otherwise; DO_NOT_TRACK is the
 # cross-tool convention. setdefault: a person who set these on purpose keeps their choice.
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("DO_NOT_TRACK", "1")
+
+# Models live in the app's own folder, not in the shared Hugging Face cache: disk clean-up tools empty that cache
+# because "it can be downloaded again", which silently removed every voice. Set before huggingface_hub is imported
+# (it reads the variable once). Someone who chose a cache location on purpose keeps it.
+if not any(os.environ.get(k) for k in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME")):
+    from .paths import models_path
+
+    os.environ["HF_HUB_CACHE"] = str(models_path())
 
 
 def hello() -> str:

@@ -22,21 +22,74 @@ from pathlib import Path
 from . import paths
 
 
-@contextmanager
-def gpu_lock(on_wait=None):
-    lock_path = paths.home() / "gpu.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-    try:
+QUEUE_POLL_S = 0.5
+
+
+def _open_ticket(short: bool) -> tuple[Path, int]:
+    """Take a place in the queue: a locked file whose name sorts by order of arrival (previews first)."""
+    folder = paths.home() / "queue"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{0 if short else 1}-{time.time_ns():020d}-{os.getpid()}-{threading.get_ident()}"
+    tmp = folder / f".{name}"
+    fd = os.open(tmp, os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # before the file gets its name: an unlocked ticket is a dead one
+    tmp.rename(folder / name)
+    return folder / name, fd
+
+
+def _ahead(ticket: Path) -> int:
+    """How many live tickets come before this one. Tickets of processes that died are removed."""
+    n = 0
+    for other in ticket.parent.iterdir():
+        if other.name.startswith(".") or other.name >= ticket.name:
+            continue
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd = os.open(other, os.O_RDWR)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            other.unlink(missing_ok=True)
         except BlockingIOError:
-            if on_wait:
+            n += 1
+        finally:
+            os.close(fd)
+    return n
+
+
+@contextmanager
+def gpu_lock(on_wait=None, short: bool = False, on_position=None):
+    """One GPU user at a time, first come, first served. `short` work (previews) goes before waiting books.
+
+    on_wait() is called once when there is a wait; on_position(n) whenever the number of turns before this one
+    changes (the one now running included).
+    """
+    fd = os.open(paths.home() / "gpu.lock", os.O_CREAT | os.O_RDWR, 0o644)
+    ticket, ticket_fd = _open_ticket(short)
+    try:
+        position = None
+        while True:
+            ahead = _ahead(ticket)
+            if not ahead:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+            if position is None and on_wait:
                 on_wait()
-            fcntl.flock(fd, fcntl.LOCK_EX)  # wait for the running job
+            if position != ahead + 1:
+                position = ahead + 1
+                if on_position:
+                    on_position(position)
+            time.sleep(QUEUE_POLL_S)
+        ticket.unlink(missing_ok=True)
         os.ftruncate(fd, 0)
         os.write(fd, str(os.getpid()).encode())
         yield
     finally:
+        ticket.unlink(missing_ok=True)
+        os.close(ticket_fd)
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 

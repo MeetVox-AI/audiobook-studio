@@ -225,7 +225,7 @@ private func book(language code: String) throws -> BookDraft {
     model.draft = try book(language: "ru")                        // on, but not ready
     let blocker = model.bookBlocker(voice: VoiceSelection(engineId: "kokoro", presetId: "af_heart"), forConversion: false)
     #expect(blocker == .languageNotReady(language: "Russian", engine: "Qwen3-TTS 1.7B (6.2 GB)"))
-    #expect(blocker?.message.hasPrefix("Russian needs Qwen3-TTS 1.7B (6.2 GB). Download it in Models first") == true)
+    #expect(blocker?.message.hasPrefix("Russian needs Qwen3-TTS 1.7B (6.2 GB). Download it in Settings > Models first") == true)
     #expect(blocker?.fixDestination == .models && blocker?.fixTitle == "Open Models")
     #expect(model.bookLanguageToAdd == nil)                       // already on: no "Add" banner
 }

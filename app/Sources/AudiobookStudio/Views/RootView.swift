@@ -55,7 +55,8 @@ extension RootView {
     fileprivate var showsSetupBanner: Bool {
         guard !model.setup.isPresented else { return false }
         if model.setup.isWorking || model.setup.error != nil { return true }
-        return model.settings.setupState != .completed && model.needsSetup
+        // Models can disappear after the setup (disk clean-up tools empty download folders): say so at once.
+        return model.hasNoModels || (model.settings.setupState != .completed && model.needsSetup)
     }
 }
 
@@ -69,8 +70,6 @@ private struct DetailRouter: View {
         case .jobs: JobsView()
         case .job(let id): JobDetailView(jobId: id)
         case .voices: VoiceView()
-        case .models: ModelsView()
-        case .benchmark: BenchmarkView()
         }
     }
 }
@@ -107,14 +106,6 @@ private struct SidebarView: View {
                     .tag(SidebarItem.voices)
                     .accessibilityLabel("Voices")
                     .listItemTint(rowTint)
-                Label("Models", systemImage: "shippingbox")
-                    .tag(SidebarItem.models)
-                    .accessibilityLabel("Models")
-                    .listItemTint(rowTint)
-                Label("Benchmark", systemImage: "speedometer")
-                    .tag(SidebarItem.benchmark)
-                    .accessibilityLabel("Benchmark")
-                    .listItemTint(rowTint)
             }
         }
         .listStyle(.sidebar)
@@ -141,7 +132,7 @@ private struct SidebarView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .accessibilityLabel("Open Settings")
-        .help("Engine location, output folder, audio quality and notifications")
+        .help("Output folder, audio quality, languages, voice models and speed test")
     }
 
     /// Dark mode: grey sidebar icons instead of the accent (indigo is hard to read on dark).
@@ -210,7 +201,9 @@ private struct SidebarJobRow: View {
 // MARK: - Banners and overlays
 
 /// Shown above every screen when the engine cannot be reached (wrong path, broken install).
-private struct EngineProblemBanner: View {
+/// No `fixedSize` on the message: the split view asks its minimum size, where the text then wraps to about 1400 pt
+/// tall and pushes the sidebar out of the window.
+struct EngineProblemBanner: View {
     @Environment(AppModel.self) private var model
     let error: EngineError
     @State private var showDetails = false
@@ -222,10 +215,12 @@ private struct EngineProblemBanner: View {
                     .foregroundStyle(.orange)
                     .accessibilityHidden(true)
                 Text(error.message)
-                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 Spacer(minLength: 12)
-                if error.engineMissing {
+                if error.engineMissing && model.engineIsManaged {
+                    Button("Set Up…") { model.setup.present() }
+                        .accessibilityLabel("Install the voice engine again")
+                } else if error.engineMissing {
                     SettingsLink { Text("Open Settings") }
                         .accessibilityLabel("Open Settings to set the engine location")
                 }
@@ -261,7 +256,7 @@ private struct DropHighlight: View {
             .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2.5, dash: [10, 7]))
             .background(Theme.accent.opacity(0.07), in: .smooth(Theme.Radius.card))
             .overlay {
-                Label("Drop an EPUB or PDF to make an audiobook", systemImage: "arrow.down.doc.fill")
+                Label("Drop EPUB or PDF books to make audiobooks", systemImage: "arrow.down.doc.fill")
                     .font(.title3.weight(.semibold))
                     .symbolRenderingMode(.hierarchical)
                     .padding(.horizontal, Theme.Space.xl)

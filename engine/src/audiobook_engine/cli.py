@@ -149,9 +149,23 @@ def _lang_or_raise(lang: Optional[str]) -> Optional[str]:
     return code
 
 
+def _rules(say: Optional[list[str]]):
+    """--say 'Hermione=Her-my-oh-nee' (repeatable) as pronunciation rules; None without any."""
+    from .textproc.normalize import Rules
+
+    pairs = []
+    for item in say or []:
+        word, sep, spoken = item.partition("=")
+        if not sep or not word.strip() or not spoken.strip():
+            raise OptionError(f"--say takes WORD=HOW IT SOUNDS, not '{item}'.")
+        pairs.append((word.strip(), spoken.strip(), False))
+    return Rules(pairs) if pairs else None
+
+
 def _options(engine: str, voice: Optional[str], ref: Optional[Path], ref_text: Optional[str], lang: Optional[str],
              speed: float, sections: Optional[str], out_dir: Optional[Path], bitrate: int, intro: bool, *,
-             ref_voice: Optional[str] = None, verify: Optional[bool] = None, keep_work: bool = False):
+             ref_voice: Optional[str] = None, verify: Optional[bool] = None, keep_work: bool = False,
+             say: Optional[list[str]] = None):
     """Build ConvertOptions; raises OptionError for invalid values."""
     from .pipeline import ConvertOptions
     from .tts import specs
@@ -162,7 +176,8 @@ def _options(engine: str, voice: Optional[str], ref: Optional[Path], ref_text: O
     lang = _lang_or_raise(lang)
     choice = _voice_choice(spec, voice, ref, ref_text, ref_voice)
     return ConvertOptions(engine=engine, voice=choice, lang=lang, speed=speed, sections=_parse_sections(sections),
-                          out_dir=out_dir, bitrate_k=bitrate, intro=intro, verify=verify, keep_work=keep_work)
+                          out_dir=out_dir, bitrate_k=bitrate, intro=intro, verify=verify, keep_work=keep_work,
+                          rules=_rules(say))
 
 
 def _options_or_fail(*args, **kwargs):
@@ -191,6 +206,7 @@ def convert(
     intro: bool = typer.Option(True, help="Speak 'Title. By Author.' as an opening chapter"),
     job_dir: Optional[Path] = typer.Option(None, help="Job folder (default: Application Support)"),
     detach: bool = typer.Option(False, help="Run in the background; print the job folder and exit"),
+    say: Optional[list[str]] = typer.Option(None, help="Pronunciation, WORD=HOW IT SOUNDS (repeatable)"),
 ) -> None:
     """Convert a book into an M4B audiobook. Prints JSON progress events, one per line."""
     if job_dir is not None:
@@ -202,7 +218,7 @@ def convert(
         from .pipeline import Cancelled, JobBusy, convert as run
 
         opts = _options(engine, voice, ref, ref_text, lang, speed, sections, out_dir, bitrate, intro,
-                        ref_voice=ref_voice, verify=verify, keep_work=keep_work)
+                        ref_voice=ref_voice, verify=verify, keep_work=keep_work, say=say)
     except Exception as exc:
         message = str(exc) if isinstance(exc, OptionError) else f"{type(exc).__name__}: {exc}"
         if report_to_job:
@@ -297,12 +313,13 @@ def sample(
     section: Optional[int] = typer.Option(None, help="Section index (default: first chapter)"),
     seconds: float = typer.Option(60.0, help="Approximate sample length"),
     out: Path = typer.Option(Path("sample.m4a"), help="Output audio file (.m4a, .wav, .mp3)"),
+    say: Optional[list[str]] = typer.Option(None, help="Pronunciation, WORD=HOW IT SOUNDS (repeatable)"),
 ) -> None:
     """Narrate a short sample of the book and project how long the full book will take."""
     from .pipeline import sample as run
 
     opts = _options_or_fail(engine, voice, ref, ref_text, lang, speed, None, None, 64, False,
-                            ref_voice=ref_voice, verify=verify)
+                            ref_voice=ref_voice, verify=verify, say=say)
     try:
         run(book, opts, section, seconds, out, _emit)
     except Exception as exc:
@@ -330,7 +347,7 @@ def benchmark(
         from .pipeline import resolve_voice
 
         choice = resolve_voice(opts, lang)  # no --voice: the engine's first preset for this language
-        with jobs.gpu_lock(on_wait=lambda: _emit({"event": "queued", "message": "Waiting for the GPU"})):
+        with jobs.gpu_lock(on_wait=lambda: _emit({"event": "queued", "message": "Waiting for the GPU"}), short=True):
             run(engine, choice, lang, batch, repeats, _emit)
     except Exception as exc:
         _fail(f"{type(exc).__name__}: {exc}", 1)
@@ -530,6 +547,86 @@ def jobs_cmd(
         _fail("action must be list, status or cancel")
 
 
+def _job_folder(job: str) -> Path:
+    from . import paths
+
+    jd = Path(job).expanduser().absolute() if "/" in job else paths.jobs_dir() / job
+    if not (jd / "job.json").exists():
+        _fail(f"No such job: {job}")
+    return jd
+
+
+@app.command("resume")
+def resume_cmd(
+    job: str = typer.Argument(..., help="Job id or job folder"),
+    detach: bool = typer.Option(False, help="Run in the background; print the job folder and exit"),
+    job_dir: Optional[Path] = typer.Option(None, hidden=True),
+) -> None:
+    """Continue a stopped job, or rebuild an audiobook after correcting sentences. The book file is not needed."""
+    from . import jobplan, jobs
+    from .pipeline import Cancelled, JobBusy, resume
+
+    jd = _job_folder(job)
+    if detach:
+        plan = jobplan.read(jd)
+        if plan is None:
+            _fail(str(jobplan.PlanMissing()), 1)
+        with jobs.launch_lock(jd):
+            holder = jobs.lock_holder(jd)
+            starting = jobs.starting_child(jd) if holder is None else None
+            running = holder is not None or starting is not None
+            if running:
+                pid = holder or (starting or {}).get("pid") or jobs.read_state(jd).get("pid")
+            else:
+                pid = jobs.spawn_detached(["resume", str(jd)], jd)
+                jobs.note_launch(jd, pid, plan["job_id"])
+        _emit({"event": "detached", "job_id": plan["job_id"], "job_dir": str(jd), "pid": pid,
+               "events": str(jd / "events.jsonl"), **({"already_running": True} if running else {})})
+        return
+    try:
+        resume(jd, _emit)
+    except Cancelled:
+        raise typer.Exit(130)
+    except Exception as exc:
+        if job_dir is not None and not isinstance(exc, JobBusy):
+            traceback.print_exc()
+        _fail(f"{type(exc).__name__}: {exc}", 1)
+
+
+@app.command("fix")
+def fix_cmd(
+    action: str = typer.Argument(..., help="list | takes | use | keep"),
+    job: str = typer.Argument(..., help="Job id or job folder"),
+    section: Optional[int] = typer.Option(None),
+    chunk: Optional[int] = typer.Option(None),
+    text: Optional[str] = typer.Option(None, help="Other words to read ('takes')"),
+    count: int = typer.Option(3, min=1, max=5, help="How many readings to make ('takes')"),
+    take: Optional[int] = typer.Option(None, help="The reading to put in the audiobook ('use')"),
+) -> None:
+    """Correct single sentences of a finished audiobook. After 'use', run 'resume' to rebuild the file."""
+    from . import fixes, jobplan, jobs
+
+    jd = _job_folder(job)
+    if action == "list":
+        _emit(fixes.listing(jd))
+        return
+    if action not in {"takes", "use", "keep"}:
+        _fail("action must be list, takes, use or keep")
+    if section is None or chunk is None or (action == "use" and take is None):
+        _fail("Specify --section and --chunk" + (" and --take" if action == "use" else ""))
+    try:
+        if action == "takes":
+            fixes.takes(jd, section, chunk, _emit, text, count)
+        elif action == "use":
+            _emit(fixes.use(jd, section, chunk, take))
+        else:
+            _emit(fixes.keep(jd, section, chunk))
+    except (fixes.FixError, jobplan.PlanMissing, jobs.JobBusy) as exc:
+        _fail(str(exc), 1)
+    except Exception as exc:
+        _fail(f"{type(exc).__name__}: {exc}", 1)
+
+
 def run_cli(argv: Optional[list[str]] = None) -> int:
     """Run a command and return its exit code. Errors Click/Typer reports itself (unknown
     command or option, out-of-range --speed, missing argument) and unexpected crashes are
@@ -557,8 +654,11 @@ def main() -> None:  # pragma: no cover
     import os
 
     _protect_stdout()
-    if len(sys.argv) > 1 and sys.argv[1] in {"convert", "sample", "benchmark"}:
+    if len(sys.argv) > 1 and sys.argv[1] in {"convert", "sample", "benchmark", "resume", "fix"}:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")  # never download mid-conversion
+        from .modelstore import adopt_all
+
+        adopt_all()
     sys.exit(run_cli())
 
 

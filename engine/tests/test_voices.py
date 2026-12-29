@@ -119,7 +119,7 @@ def test_a_refused_download_cleans_up_its_work_folder(monkeypatch):
 def test_removing_a_model_without_any_download_cache(monkeypatch):
     import huggingface_hub
 
-    def no_cache():
+    def no_cache(root=None):
         raise huggingface_hub.CacheNotFound("no cache", "/nowhere")
 
     monkeypatch.setattr(huggingface_hub, "scan_cache_dir", no_cache)

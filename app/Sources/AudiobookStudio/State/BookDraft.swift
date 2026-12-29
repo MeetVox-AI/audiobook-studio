@@ -95,5 +95,5 @@ struct ConversionEstimate: Hashable, Sendable {
     var summary: String { "On this Mac: \(Formatters.estimate(seconds))" }
 
     /// Shown when no measurement exists for the engine.
-    static let unavailableMessage = "Run a benchmark or make a sample to get an estimate"
+    static let unavailableMessage = "Make a sample to get an estimate"
 }

@@ -32,7 +32,7 @@ Everything you create or configure is stored locally:
 | What | Where |
 |---|---|
 | Conversion jobs, working files, caches, your reference voices, measured speeds, language choices | `~/Library/Application Support/AudiobookStudio` |
-| Downloaded voice models | `~/.cache/huggingface` |
+| Downloaded voice models | `~/Library/Application Support/AudiobookStudio/models` (before version 0.5: `~/.cache/huggingface`) |
 | App settings, accepted terms | the app's macOS preferences (`local.audiobookstudio`) |
 | Finished audiobooks | next to the book, or in the folder you chose |
 

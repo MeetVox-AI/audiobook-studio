@@ -31,7 +31,7 @@ enum BookBlocker: Hashable, Sendable {
             return "Choose a narrator voice first."
         case let .modelMissing(name, gb):
             let size = gb.map { " (\(Formatters.gigabytes($0)))" } ?? ""
-            return "The \(name) model is not downloaded yet\(size). Download it in Models first."
+            return "The \(name) model is not downloaded yet\(size). Download it in Settings > Models first."
         case .voiceNotInstalled(let name):
             return "The voice “\(name)” is not installed. Install it or choose another voice."
         case .noSelection:
@@ -42,7 +42,7 @@ enum BookBlocker: Hashable, Sendable {
         case .languageOff(let language):
             return "This book is in \(language), which is off. Add \(language) to choose a narrator and convert it."
         case let .languageNotReady(language, engine):
-            return "\(language) needs \(engine). Download it in Models first; nothing is downloaded until you choose to."
+            return "\(language) needs \(engine). Download it in Settings > Models first; nothing is downloaded until you choose to."
         }
     }
 
@@ -55,8 +55,15 @@ enum BookBlocker: Hashable, Sendable {
         }
     }
 
-    /// Screen that fixes the problem.
-    var fixDestination: SidebarItem? {
+    enum FixDestination: Hashable, Sendable {
+        /// The Voices screen.
+        case voices
+        /// Settings > Models.
+        case models
+    }
+
+    /// Where the problem is fixed.
+    var fixDestination: FixDestination? {
         switch self {
         case .noVoice, .voiceNotInstalled: return .voices
         case .modelMissing, .languageNotReady: return .models
@@ -305,6 +312,8 @@ extension AppModel {
             let entry = voices.first { $0.id == ref }
             if !(entry?.isInstalled ?? false) { return .voiceNotInstalled(voiceName: entry?.name ?? ref) }
         }
+        // An engine that only imitates recordings cannot read without one.
+        if voice.voiceId == nil, engineList?.engine(voice.engineId)?.supportsPresets == false { return .noVoice }
         if licenseWaitsForEngineList(voice.engineId) { return .licenseNotShownYet }
         if forConversion, !(draft?.hasSelection ?? false) { return .noSelection }
         return nil

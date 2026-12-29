@@ -63,7 +63,7 @@ final class EngineRun: Identifiable {
         case .waiting(let message): return message
         case .loadingModel: return "Loading the voice model…"
         case .working: return kind == .sample ? "Narrating the sample…" : "Measuring speed…"
-        case .finished: return kind == .sample ? "Sample ready" : "Benchmark finished"
+        case .finished: return kind == .sample ? "Sample ready" : "Speed test finished"
         case .failed: return error?.message ?? "Failed"
         case .cancelled: return "Stopped"
         }

@@ -103,6 +103,8 @@ final class JobMonitor: Identifiable {
     /// Speed over time for the chart (decimated to at most `maxRatePoints`).
     private(set) var rateHistory: [RatePoint] = []
     private(set) var flaggedChunks: [FlaggedChunk] = []
+    /// Finished chapters that can be listened to while the rest is narrated (`chapter_ready`), in book order.
+    private(set) var readyChapters: [EngineEvent] = []
     /// `qa_redo` events (chunks re-generated after a failed speech check).
     private(set) var qaRedos: [EngineEvent] = []
     /// Latest speech-check counters.
@@ -284,6 +286,11 @@ final class JobMonitor: Identifiable {
         case "chunk_flagged":
             flaggedChunks.append(FlaggedChunk(section: ev.section ?? 0, chunk: ev.chunk ?? 0,
                                               issues: ev.issues ?? [], text: ev.text ?? ""))
+        case "chapter_ready":
+            guard ev.path != nil else { break }
+            readyChapters.removeAll { $0.n == ev.n }
+            readyChapters.append(ev)
+            readyChapters.sort { ($0.n ?? 0) < ($1.n ?? 0) }
         case "qa_redo":
             qaRedos.append(ev)
         case "notice":
@@ -347,6 +354,7 @@ final class JobMonitor: Identifiable {
         latestProgress = nil
         rateHistory = []
         flaggedChunks = []
+        readyChapters = []
         qaRedos = []
         qa = nil
         notices = []

@@ -71,6 +71,9 @@ final class AppSettings {
     /// they change with the engine.
     var favoriteVoices: Set<String> { didSet { saveCodable(favoriteVoices, Key.favoriteVoices) } }
 
+    /// How to say names and other words, by book language.
+    var pronunciations: [String: [Pronunciation]] { didSet { saveCodable(pronunciations, Key.pronunciations) } }
+
     /// The engine executable path in use. Setting it to empty or to the default clears the override.
     var enginePath: String {
         get { enginePathOverride ?? EngineClient.defaultPath }
@@ -100,6 +103,7 @@ final class AppSettings {
         static let terms = "AudiobookStudio.acceptedTermsVersion"
         static let setup = "AudiobookStudio.setupState"
         static let favoriteVoices = "AudiobookStudio.favoriteVoices"
+        static let pronunciations = "AudiobookStudio.pronunciations"
     }
 
     /// `defaults` is injectable for tests (`UserDefaults(suiteName:)`).
@@ -116,6 +120,7 @@ final class AppSettings {
         acknowledgedLicenses = AppSettings.loadCodable(Set<String>.self, Key.licenses, defaults) ?? []
         acceptedTermsVersion = defaults.integer(forKey: Key.terms)
         favoriteVoices = AppSettings.loadCodable(Set<String>.self, Key.favoriteVoices, defaults) ?? []
+        pronunciations = AppSettings.loadCodable([String: [Pronunciation]].self, Key.pronunciations, defaults) ?? [:]
         setupState = defaults.string(forKey: Key.setup).flatMap(SetupState.init(rawValue:)) ?? .notStarted
     }
 

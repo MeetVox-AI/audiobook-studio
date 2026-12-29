@@ -543,6 +543,11 @@ struct EngineEvent: Codable, Hashable, Sendable {
     var installed: Bool?
     // cache clear
     var freedBytes: Int64?
+    // chapter_ready, take (a new reading of one sentence)
+    var path: String?
+    var seconds: Double?
+    var take: Int?
+    var matches: Bool?
     // languages add / remove (`language_voice`, `language_done`)
     var code: String?
     var id: String?

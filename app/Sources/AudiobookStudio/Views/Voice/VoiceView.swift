@@ -445,7 +445,7 @@ private struct VoiceNarrationOptions: View {
                 if model.voiceSelection?.verify == true, model.isSpeechCheckModelMissing {
                     HStack(spacing: Theme.Space.s) {
                         VoiceWarningLine("The speech-recognition model is not installed.", systemImage: "arrow.down.circle")
-                        Button("Open Models") { model.selection = .models }
+                        SettingsButton("Open Models", section: .models)
                             .voiceCapsuleButton()
                             .controlSize(.small)
                             .accessibilityLabel("Open Models to install the speech-recognition model")

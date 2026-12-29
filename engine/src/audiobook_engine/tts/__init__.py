@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import EngineError, EngineSpec, TTSEngine, Voice, VoiceChoice, check_preset, default_preset
+from .base import EngineError, EngineSpec, TTSEngine, Voice, VoiceChoice, check_preset, default_preset, limit_freed_memory
 
 
 def specs() -> dict[str, EngineSpec]:
@@ -43,4 +43,4 @@ def get_engine(engine_id: str) -> TTSEngine:
 
 
 __all__ = ["EngineError", "EngineSpec", "TTSEngine", "Voice", "VoiceChoice", "check_preset", "default_preset",
-           "get_engine", "specs"]
+           "get_engine", "limit_freed_memory", "specs"]

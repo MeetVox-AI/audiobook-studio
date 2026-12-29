@@ -6,14 +6,15 @@ import SwiftUI
 /// keep-work option. Every change is saved at once (AppSettings writes UserDefaults on every change).
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var section: SettingsSection = .general
 
     // The sections are switched with a segmented control rather than toolbar tabs: macOS draws the selected
     // toolbar tab's label in the accent colour, unreadable indigo in dark mode, and SwiftUI's tint does not
     // reach it. (TabView's .grouped style avoids that but drew its tab bar squashed on macOS 26.)
     var body: some View {
+        @Bindable var model = model
+        let section = model.settingsSection
         VStack(spacing: 0) {
-            Picker("Settings section", selection: $section) {
+            Picker("Settings section", selection: $model.settingsSection) {
                 ForEach(SettingsSection.allCases) { section in
                     Text(section.title).tag(section)
                 }
@@ -28,28 +29,14 @@ struct SettingsView: View {
             case .general: GeneralSettingsTab()
             case .voices: VoiceSettingsTab()
             case .languages: LanguageSettingsTab()
+            case .models: ModelsView()
+            case .speed: BenchmarkView()
             case .storage: StorageSettingsTab()
             case .about: AboutSettingsTab()
             }
         }
-        .frame(width: 680, height: 620)
+        .frame(width: 760, height: 640)
         .navigationTitle(section.title)
-    }
-}
-
-/// The sections of the Settings window.
-private enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, voices, languages, storage, about
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .general: return "General"
-        case .voices: return "Voices"
-        case .languages: return "Languages"
-        case .storage: return "Storage"
-        case .about: return "About"
-        }
     }
 }
 
@@ -410,7 +397,6 @@ private struct DefaultVoicePicker: View {
 /// a language no installed engine can speak, which engine to install (never downloaded without a click).
 private struct LanguageSettingsTab: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
@@ -431,8 +417,7 @@ private struct LanguageSettingsTab: View {
                 }
                 ForEach(model.languageRows) { row in
                     LanguageRow(row: row) {
-                        model.selection = .models
-                        WindowActions.showMainWindow(openWindow: openWindow)
+                        model.settingsSection = .models
                     }
                 }
             } header: {

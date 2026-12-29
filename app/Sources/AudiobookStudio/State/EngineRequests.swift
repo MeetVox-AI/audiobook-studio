@@ -13,11 +13,14 @@ struct ConvertRequest: Hashable, Sendable {
     var outputFolder: String?
     var bitrateKbps: Int
     var keepWork: Bool
+    /// Pronunciations ("WORD=HOW IT SOUNDS").
+    var say: [String] = []
 
     var arguments: [String] {
         var a = ["convert", bookPath] + voice.synthesisArguments
         a += ["--lang", language, "--sections", BookDraft.sectionsSpec(sections), "--bitrate", String(bitrateKbps)]
         if keepWork { a.append("--keep-work") }
+        a += say.flatMap { ["--say", $0] }
         if let outputFolder, !outputFolder.isEmpty { a += ["--out-dir", outputFolder] }
         a.append("--detach")
         return a
@@ -34,11 +37,12 @@ struct SampleRequest: Hashable, Sendable {
     /// Approximate sample length in seconds (about 20 for a voice preview, 120 for "Make a 2-minute sample").
     var seconds: Double
     var outputPath: String
+    var say: [String] = []
 
     var arguments: [String] {
         var a = ["sample", bookPath] + voice.synthesisArguments + ["--lang", language]
         if let section { a += ["--section", String(section)] }
-        a += ["--seconds", Formatters.trimmed(seconds, digits: 1), "--out", outputPath]
+        a += ["--seconds", Formatters.trimmed(seconds, digits: 1), "--out", outputPath] + say.flatMap { ["--say", $0] }
         return a
     }
 }

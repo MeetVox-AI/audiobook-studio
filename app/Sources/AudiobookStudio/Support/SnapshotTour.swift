@@ -104,7 +104,14 @@ enum SnapshotTour {
         }
 
         if let book = ProcessInfo.processInfo.environment["AUDIOBOOK_STUDIO_SNAPSHOT_BOOK"], !book.isEmpty {
-            await model.openBook(URL(fileURLWithPath: book))
+            // Several books, separated by "|": the first is opened, the others wait.
+            let books = book.split(separator: "|").map { URL(fileURLWithPath: String($0)) }
+            if books.count > 1 {
+                model.handleDrop(books)
+                while model.draft == nil, model.bookError == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            } else {
+                await model.openBook(books[0])
+            }
             report["book_title"] = model.draft?.info.title ?? NSNull()
             report["book_error"] = model.bookError?.message ?? NSNull()
         }
@@ -121,7 +128,7 @@ enum SnapshotTour {
             model.voiceLab.filter.search = ProcessInfo.processInfo.environment["AUDIOBOOK_STUDIO_SNAPSHOT_VOICE_SEARCH"] ?? ""
         }
         var stops: [(String, SidebarItem)] = [
-            ("book", .newBook), ("voices", .voices), ("models", .models), ("benchmark", .benchmark), ("jobs", .jobs),
+            ("book", .newBook), ("voices", .voices), ("jobs", .jobs),
         ]
         if let job = model.jobs.first { stops.append(("job", .job(job.jobId))) }
 
@@ -134,6 +141,13 @@ enum SnapshotTour {
                 if await snap(to: file) { shots.append(file.lastPathComponent) }
                 if name == "book", appearanceName == "light", external {
                     report["title_edit"] = await titleEditCheck(dir: dir, shots: &shots)
+                }
+                if name == "book" {
+                    scroll(toY: 360)
+                    try? await Task.sleep(for: .seconds(1))
+                    let middle = dir.appendingPathComponent("book-narrator-\(appearanceName).png")
+                    if await snap(to: middle) { shots.append(middle.lastPathComponent) }
+                    scrollToTop()
                 }
                 if name == "voices", external {
                     await sheetCapture(buttonLabel: "Add my voice", name: "addvoice-\(appearanceName)", dir: dir, shots: &shots)
@@ -265,7 +279,7 @@ enum SnapshotTour {
         let control = segmentedControl(in: window.contentView?.superview ?? window.contentView)
         for (appearanceName, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             NSApp.appearance = NSAppearance(named: appearance)
-            for (index, section) in ["General", "Voices", "Languages", "Storage", "About"].enumerated() {
+            for (index, section) in SettingsSection.allCases.map(\.title).enumerated() {
                 if let control, index < control.segmentCount {
                     control.selectedSegment = index
                     control.sendAction(control.action, to: control.target)

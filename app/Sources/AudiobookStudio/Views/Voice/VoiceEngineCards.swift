@@ -186,7 +186,7 @@ private struct VoiceEngineCard: View {
 
     /// "Ryan · 44 characters/s", "Measured with French female · 30 characters/s".
     private var speedDetail: String {
-        guard let rate = summary.rate else { return "Make a preview or run a benchmark to measure it." }
+        guard let rate = summary.rate else { return "Make a preview to measure it." }
         var parts: [String] = []
         if let name = summary.rateVoiceName {
             parts.append(summary.rateIsExactVoice ? name : "Measured with \(name)")

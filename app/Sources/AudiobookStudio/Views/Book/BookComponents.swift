@@ -262,4 +262,6 @@ struct BookLicenseRequest: Identifiable {
 enum BookPendingAction: Hashable {
     case sample(section: Int?)
     case convert
+    /// This book and every waiting one.
+    case convertAll
 }
