@@ -67,7 +67,7 @@ Measured on an Apple M4 Pro (48 GB), not quoted from a vendor. "×" means times 
 
 | Engine | Best for | Speed | Licence |
 |---|---|---|---|
-| **ZONOS3-Mini** *(default)* | Everyday narration in any of the thirteen languages, 44.1 kHz, built-in voices or cloning | ≈ 12× when cloning — about 50 minutes for a 10-hour book† | Apache-2.0 |
+| **ZONOS3-Mini** *(default)* | Everyday narration in any of the thirteen languages, 44.1 kHz, built-in voices or cloning | ≈ 17× with preset voices, ≈ 12× when cloning (about 50 minutes for a 10-hour book†) | Apache-2.0 |
 | **Kokoro 82M** | Fast drafts: English, French, Spanish, Italian, Portuguese, Hindi | ≈ 14–18× — a 6½-hour French novel in 32 minutes | Apache-2.0 |
 | **Qwen3-TTS 1.7B** | Native English, Chinese, Japanese and Korean presets, and a quality alternative in its ten languages | ≈ 3–5× with preset voices, ≈ 2.4× when cloning | Apache-2.0 |
 | **Voxtral 4B** | Native presets in nine languages, including Dutch, Hindi and Arabic | ≈ 1.7–1.9× | CC BY-NC 4.0 (personal use) |
@@ -138,7 +138,7 @@ Every command prints JSON (one object per line). Re-running an interrupted conve
 
 | Engine | Languages | Voices | Licence | Speed on an M4 Pro* |
 |---|---|---|---|---|
-| ZONOS3-Mini (default) | all 13 | 25 presets in nine languages; any language by cloning | Apache-2.0 | ≈ 12× real time (cloning) |
+| ZONOS3-Mini (default) | all 13 | 25 presets in nine languages; any language by cloning | Apache-2.0 | ≈ 17× real time (≈ 12× cloning) |
 | Kokoro 82M | en, fr, es, it, pt, hi | 20 English presets; draft-quality voices for the others | Apache-2.0 | ≈ 14–18× real time |
 | Qwen3-TTS 1.7B | en, fr, es, de, it, pt, ru, zh, ja, ko | Native presets in English, Chinese, Japanese, Korean; any language by cloning | Apache-2.0 | ≈ 3–5× presets, ≈ 2.4× cloning |
 | Voxtral 4B | en, fr, es, de, it, pt, nl, hi, ar | Presets in all nine (Arabic: one male voice) | CC BY-NC 4.0 (personal use) | ≈ 1.7–1.9× real time |
