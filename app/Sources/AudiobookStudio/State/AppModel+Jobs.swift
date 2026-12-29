@@ -439,8 +439,9 @@ enum JobResultSummary {
         if let d = done.durationS { items.append(.init(label: "Audio length", value: Formatters.duration(d), systemImage: "headphones")) }
         if let c = done.chapters { items.append(.init(label: "Chapters", value: Formatters.count(c), systemImage: "list.number")) }
         if let mb = done.sizeMb { items.append(.init(label: "File size", value: Formatters.megabytes(mb), systemImage: "doc")) }
-        if let w = done.wallS { items.append(.init(label: "Conversion time", value: Formatters.duration(w), systemImage: "timer")) }
-        if let x = done.realtimeX { items.append(.init(label: "Speed", value: Formatters.realtime(x), systemImage: "speedometer")) }
+        let narrated = done.synthChars != 0   // 0: rebuilt after a correction, nothing to time
+        if narrated, let w = done.wallS { items.append(.init(label: "Conversion time", value: Formatters.duration(w), systemImage: "timer")) }
+        if narrated, let x = done.realtimeX { items.append(.init(label: "Speed", value: Formatters.realtime(x), systemImage: "speedometer")) }
         if let f = done.flaggedChunks {
             items.append(.init(label: "Flagged chunks", value: Formatters.count(f),
                                systemImage: f > 0 ? "exclamationmark.bubble" : "checkmark.bubble"))
@@ -559,13 +560,13 @@ struct OpsModelInfo: Hashable, Sendable {
 
 /// Free space on the disk that holds the model files.
 enum OpsDiskSpace {
-    /// The folder model files live in (from the installed parts), else the Hugging Face cache in the home folder.
+    /// The folder model files live in (from the installed parts), else the app's own data folder.
     static func modelsFolder(for models: [ModelStatus]) -> URL {
         if let path = models.lazy.flatMap(\.parts).compactMap(\.path).first(where: { !$0.isEmpty }) {
             return URL(fileURLWithPath: path)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
+        return URL(fileURLWithPath: EngineClient.installPrefix, isDirectory: true)
+            .appendingPathComponent("models", isDirectory: true)
     }
 
     /// Bytes available for important data on the volume of `url` (the nearest existing folder is used).

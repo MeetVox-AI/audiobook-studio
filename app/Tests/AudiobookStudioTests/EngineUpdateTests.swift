@@ -17,14 +17,14 @@ private func executable(_ url: URL, _ body: String) throws {
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
 }
 
-/// An engine stub: `engines` reports API 2 once `updated` exists (the installer stub creates it), else no API
+/// An engine stub: `engines` reports the needed API once `updated` exists (the installer stub creates it), else no API
 /// (an engine from before API levels). Every other command answers with an empty list.
 private func stubEngine(in folder: URL) throws -> (path: String, updatedFlag: URL) {
     let flag = folder.appendingPathComponent("updated")
     let engine = folder.appendingPathComponent("audiobook-engine")
     try executable(engine, """
     case "$1 $2" in
-      engines*) if [ -f '\(flag.path)' ]; then echo '{"engines": [], "measured": {}, "api": 4}'; else echo '{"engines": [], "measured": {}}'; fi ;;
+      engines*) if [ -f '\(flag.path)' ]; then echo '{"engines": [], "measured": {}, "api": 5}'; else echo '{"engines": [], "measured": {}}'; fi ;;
       "models list") echo '{"models": []}' ;;
       "voices list") echo '{"voices": []}' ;;
       "jobs list") echo '{"jobs": []}' ;;

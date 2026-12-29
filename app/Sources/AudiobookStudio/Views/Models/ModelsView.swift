@@ -13,18 +13,6 @@ struct ModelsView: View {
         content
             .background(AmbientBackground())
             .navigationTitle("Models")
-            .toolbar {
-                ToolbarItem {
-                    Button {
-                        Task { await refresh() }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(model.loading.contains(.models))
-                    .accessibilityLabel("Refresh the model list")
-                    .help("Ask the engine which model files are installed")
-                }
-            }
             .task { await refresh() }
             .task(id: model.models) { await updateFreeSpace() }
             .confirmationDialog(removeTitle, isPresented: removeDialogShown, titleVisibility: .visible,

@@ -192,15 +192,15 @@ enum SetupCatalog {
         return "Your languages need: " + parts.joined(separator: "; ") + ". You can review this before anything downloads."
     }
 
-    /// "Russian needs High quality (Qwen3-TTS 1.7B); add it here or later in Models."
+    /// "Russian needs High quality (Qwen3-TTS 1.7B); add it here or later in Settings > Models."
     static func coverageMessage(uncovered: [String], suggestion: [String]) -> String? {
         guard !uncovered.isEmpty else { return nil }
         let who = languageList(uncovered)
         let verb = uncovered.count == 1 ? "needs" : "need"
         let names = suggestion.compactMap { engineNames[$0] }
-        guard !names.isEmpty else { return "\(who) \(verb) a voice that is not offered here yet; add one later in Models." }
+        guard !names.isEmpty else { return "\(who) \(verb) a voice that is not offered here yet; add one later in Settings > Models." }
         let engines = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
-        return "\(who) \(verb) \(engines); add it here or later in Models."
+        return "\(who) \(verb) \(engines); add it here or later in Settings > Models."
     }
 
     /// What to do to the engine's languages so that exactly `selected` are on: add every selected language first

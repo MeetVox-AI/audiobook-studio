@@ -120,7 +120,7 @@ private func draft(_ fixture: String, path: String = "/Books/Austen/book.epub") 
     model.preload(models: models)
     let blocker = model.bookBlocker(voice: ryan, forConversion: true)
     #expect(blocker == .modelMissing(engineName: "Qwen3-TTS 1.7B", downloadGb: 6.2))
-    #expect(blocker?.message == "The Qwen3-TTS 1.7B model is not downloaded yet (6.2 GB). Download it in Models first.")
+    #expect(blocker?.message == "The Qwen3-TTS 1.7B model is not downloaded yet (6.2 GB). Download it in Settings > Models first.")
     #expect(blocker?.fixDestination == .models && BookBlocker.noVoice.fixDestination == .voices)
 }
 

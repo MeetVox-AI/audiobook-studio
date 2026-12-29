@@ -53,7 +53,7 @@ struct JobProgressPanel: View {
                 .accessibilityValue(Formatters.percent(percent))
             }
             if case .waitingForGPU = monitor.phase {
-                OpsNotice(text: "Another conversion, sample or benchmark is using the GPU. This one starts as soon as it is free.",
+                OpsNotice(text: "Another conversion or sample is running. This one starts by itself when its turn comes; you can close the window.",
                           systemImage: "hourglass")
             }
 
@@ -334,13 +334,16 @@ struct JobRateChartCard: View {
 /// Speech check counters, re-generated chunks and the flagged chunks (expandable, with text and issue).
 struct JobQualityCard: View {
     let monitor: JobMonitor
+    /// false when `JobFixCard` shows the flagged sentences.
+    var listsFlagged = true
     @State private var showFlagged = false
 
     var body: some View {
-        let qa = JobText.qa(monitor.qa)
+        let rebuilt = monitor.result?.synthChars == 0   // after a correction: nothing was checked in this run
+        let qa = rebuilt ? nil : JobText.qa(monitor.qa)
         let redos = JobText.redos(monitor.qaRedos)
         let flagged = monitor.flaggedCount
-        if qa != nil || redos != nil || flagged > 0 {
+        if qa != nil || redos != nil || (flagged > 0 && listsFlagged) {
             SurfaceCard("Quality check", systemImage: "checkmark.shield") {
                 if let qa {
                     QualityLine(systemImage: "waveform.badge.magnifyingglass", tint: Theme.accent) {
@@ -355,7 +358,9 @@ struct JobQualityCard: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                if flagged == 0 {
+                if !listsFlagged, flagged > 0 {
+                    EmptyView()
+                } else if flagged == 0 {
                     QualityLine(systemImage: "checkmark", tint: Theme.success) {
                         Text("No flagged chunks")
                             .foregroundStyle(.secondary)

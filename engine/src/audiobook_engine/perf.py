@@ -90,7 +90,13 @@ def load_rates() -> dict:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict) and _rate(v) is not None}
+    return {k: v for k, v in data.items() if isinstance(v, dict) and _rate(v) is not None
+            and v.get("method", 1) >= _METHOD.get(k.split("|")[0], 1)}
+
+
+# Raised when an engine gets a much faster way of working: speeds measured before it would make every
+# estimate far too long, so they are ignored until the engine is measured again.
+_METHOD = {"zonos3": 2, "fish": 2}  # 2: passages decoded together (0.5.0)
 
 
 def _rate(entry: dict) -> float | None:
@@ -117,6 +123,7 @@ def save_rate(engine_id: str, voice_label: str, chars: int, wall: float, audio_s
         "seconds_per_char": round(audio_s / chars, 4) if chars else None,
         "chars": chars,
         "source": source,
+        "method": _METHOD.get(engine_id, 1),
         "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     p = perf_file()

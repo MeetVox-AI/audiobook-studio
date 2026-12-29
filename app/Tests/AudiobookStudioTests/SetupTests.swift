@@ -85,9 +85,9 @@ private let licenseText = "You have not agreed to the Xcode license. Please reso
     #expect(SetupCatalog.suggestion(for: ["de"]) == ["zonos3"])        // smaller than qwen3 and voxtral
     #expect(SetupCatalog.suggestion(for: []).isEmpty)
     #expect(SetupCatalog.coverageMessage(uncovered: ["ru"], suggestion: ["zonos3"])
-            == "Russian needs Narrator (ZONOS3-Mini); add it here or later in Models.")
+            == "Russian needs Narrator (ZONOS3-Mini); add it here or later in Settings > Models.")
     #expect(SetupCatalog.coverageMessage(uncovered: ["ru", "ar", "ja"], suggestion: ["zonos3"])
-            == "Russian, Japanese and Arabic need Narrator (ZONOS3-Mini); add it here or later in Models.")
+            == "Russian, Japanese and Arabic need Narrator (ZONOS3-Mini); add it here or later in Settings > Models.")
     #expect(SetupCatalog.coverageMessage(uncovered: [], suggestion: []) == nil)
 }
 

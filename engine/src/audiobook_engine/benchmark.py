@@ -11,7 +11,7 @@ import time
 from .perf import save_rate
 from .textproc.normalize import normalize_paragraph
 from .textproc.segment import chunk_section
-from .tts import VoiceChoice, get_engine
+from .tts import VoiceChoice, get_engine, limit_freed_memory
 
 # Public domain: Austen, Pride and Prejudice (1813), ch. 1; Verne, Le Tour du monde (1872), ch. 1.
 PASSAGES = {
@@ -147,6 +147,7 @@ def run(engine_id: str, voice: VoiceChoice, lang: str, batch: int | None = None,
     chunks = chunk_section(0, [text], spec.cap_for(lang), first_is_heading=False, min_chars=spec.min_chunk, lang=lang)
     texts = [c.text for c in chunks]
     bs = batch or spec.batch_size
+    limit_freed_memory()
     load_s = engine.load(voice)
     t = time.perf_counter()
     engine.synthesize(texts[:1], voice, lang)
@@ -155,9 +156,12 @@ def run(engine_id: str, voice: VoiceChoice, lang: str, batch: int | None = None,
     queue = texts * repeats  # one long queue so large batches are actually full
     audio = 0.0
     t = time.perf_counter()
-    for i in range(0, len(queue), bs):
-        out = engine.synthesize(queue[i:i + bs], voice, lang)
-        audio += sum(a.size for a in out) / engine.sample_rate
+    if batch is None and hasattr(engine, "stream"):  # what a conversion uses
+        audio = sum(a.size for _, a in engine.stream(queue, voice, lang)) / engine.sample_rate
+    else:
+        for i in range(0, len(queue), bs):
+            out = engine.synthesize(queue[i:i + bs], voice, lang)
+            audio += sum(a.size for a in out) / engine.sample_rate
     wall = time.perf_counter() - t
     walls = [wall]
     chars = sum(len(x) for x in queue)

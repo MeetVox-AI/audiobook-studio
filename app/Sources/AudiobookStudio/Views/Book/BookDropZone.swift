@@ -17,6 +17,8 @@ struct BookDropZone: View {
         ScrollView {
             VStack(spacing: Theme.Space.xl) {
                 dropArea
+                WaitingBooksBanner()
+                    .frame(maxWidth: 600)
                 if let error = model.bookError {
                     BookErrorView(error: error)
                         .frame(maxWidth: 600)
@@ -50,7 +52,7 @@ struct BookDropZone: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: Theme.Space.s) {
-                    Text("Drop a book here")
+                    Text("Drop books here")
                         .font(.title.weight(.bold))
                     Text("An EPUB or a PDF with selectable text. You choose the chapters and a voice; the audiobook is made on this Mac.")
                         .multilineTextAlignment(.center)

@@ -17,8 +17,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -26,7 +27,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from . import jobs, paths
+from . import jobplan, jobs, paths
 from .audio import loudness, m4b
 from .audio.stitch import Pacing, assemble
 from . import languages
@@ -37,7 +38,7 @@ from .models import Book, IngestError
 from .perf import RateTracker, save_rate, saved_rate
 from .textproc.normalize import NORMALIZER_VERSION, Rules, normalize_paragraph, normalize_section
 from .textproc.segment import Chunk, chunk_section, split_sentences
-from .tts import EngineError, VoiceChoice, default_preset, get_engine, specs
+from .tts import EngineError, VoiceChoice, default_preset, get_engine, limit_freed_memory, specs
 
 Emit = Callable[[dict], None]
 
@@ -287,11 +288,21 @@ def power_source() -> str | None:
 
 # ----------------------------------------------------------------------------- synthesis core
 
+# Speech check: how much audio is heard at once (qa.verify packs up to WINDOW_S per Whisper call), and how long
+# finished passages of a slow engine may wait for company.
+CHECK_WINDOW_S = 27.0
+CHECK_GAP_S = 0.6
+CHECK_MAX_WAIT_S = 15.0
+
+
 class Synthesizer:
     """Wraps an engine with caching, validation and repair."""
 
-    def __init__(self, engine_id: str, voice: VoiceChoice, lang: str, speed: float, emit: Emit, verifier=None):
+    def __init__(self, engine_id: str, voice: VoiceChoice, lang: str, speed: float, emit: Emit, verifier=None,
+                 rules: Rules | None = None):
         self.verifier = verifier  # qa.verify.Verifier-like: check(text, audio, sr), check_many(texts, audios, sr)
+        # Words respelled for the narrator ("Hermione" -> "Her-my-oh-nee"): the speech check hears the real word.
+        self.respelled = [(rep, pat) for pat, rep, is_regex in rules.replacements if not is_regex] if rules else []
         self.qa_stats = {"checked": 0, "redone": 0, "flagged": 0}
         self.engine = get_engine(engine_id)
         self.spec = self.engine.spec
@@ -312,7 +323,17 @@ class Synthesizer:
         if self.loaded:
             return
         self.emit({"event": "model_loading", "engine": self.spec.id, "checkpoint": self.spec.checkpoint})
-        load_s = self.engine.load(self.voice)
+        try:
+            limit_freed_memory()
+            load_s = self.engine.load(self.voice)
+        except EngineError:
+            raise
+        except Exception as exc:
+            from . import modelstore
+
+            if modelstore.status(self.spec.id)["installed"]:
+                raise
+            raise EngineError(f"The {self.spec.name} voice model is not on this Mac. Download it, then resume.") from exc
         t = time.perf_counter()
         self.engine.synthesize([_warmup_sentence(self.lang)],
                                self.voice, self.lang, self.native_speed)
@@ -336,21 +357,70 @@ class Synthesizer:
         self.sample_rate = sr
         return audio
 
-    def synthesize(self, chunks: list[Chunk]) -> tuple[list[np.ndarray], list[list[str]]]:
-        """Synthesise uncached chunks; returns audio and remaining issues per chunk."""
+    def _raw(self, chunks: list[Chunk]) -> Iterator[tuple[Chunk, np.ndarray]]:
+        """Audio for every chunk as the engine makes it: streamed when the engine can, else batch by batch."""
+        left = dict(enumerate(chunks))
+        stream = getattr(self.engine, "stream", None)
+        if stream is not None:
+            try:
+                for i, audio in stream([c.text for c in chunks], self.voice, self.lang, self.native_speed):
+                    yield left.pop(i), audio
+            except Exception as exc:  # noqa: BLE001 - one bad passage or too little memory: go on one at a time
+                self.emit({"event": "notice", "message": "Reading passages together failed "
+                                                         f"({type(exc).__name__}: {exc}); continuing one at a time."})
+            rest = list(left.values())
+            size = 1
+        else:
+            rest, size = chunks, max(1, self.spec.batch_size)
+        for b in range(0, len(rest), size):
+            batch = rest[b:b + size]
+            yield from zip(batch, self.engine.synthesize([c.text for c in batch], self.voice, self.lang,
+                                                         self.native_speed))
+
+    def run(self, chunks: list[Chunk]) -> Iterator[list[tuple[Chunk, np.ndarray, list[str]]]]:
+        """Synthesise uncached chunks: yields groups of (chunk, audio, remaining issues), checked and stored.
+
+        Passages come from anywhere in the book, so the speech check always gets a full window of audio
+        (Whisper costs the same for 5 seconds as for 30). Audio is stored before its check: a run that is
+        stopped in between checks it when it resumes.
+        """
         self.ensure_loaded()
-        audios = self.engine.synthesize([c.text for c in chunks], self.voice, self.lang, self.native_speed)
-        issues_all = []
-        for i, (c, a) in enumerate(zip(chunks, audios)):
-            issues = check_chunk(a, self.engine.sample_rate, c.chars, self.native_speed, lang=self.lang)
+        sr = self.engine.sample_rate
+        waiting: list[tuple[Chunk, np.ndarray, list[str]]] = []
+        seconds, since = 0.0, time.monotonic()
+        for c, a in self._raw(chunks):
+            issues = check_chunk(a, sr, c.chars, self.native_speed, lang=self.lang)
             if issues:
-                fixed, issues = self._repair(c, a, issues)
-                audios[i] = fixed
-            issues_all.append(issues)
-        qa = self._speech_check(chunks, audios, issues_all, self.engine.sample_rate)
+                a, issues = self._repair(c, a, issues)
+            self._store(c, a, issues, None)
+            if self.verifier is None:
+                yield [(c, a, issues)]
+                continue
+            length = a.size / sr + CHECK_GAP_S
+            if waiting and seconds + length > CHECK_WINDOW_S:
+                yield self._checked(waiting)
+                waiting, seconds, since = [], 0.0, time.monotonic()
+            waiting.append((c, a, issues))
+            seconds += length
+            if time.monotonic() - since > CHECK_MAX_WAIT_S:  # slow engine: keep the progress moving
+                yield self._checked(waiting)
+                waiting, seconds, since = [], 0.0, time.monotonic()
+        if waiting:
+            yield self._checked(waiting)
+
+    def _checked(self, group: list[tuple[Chunk, np.ndarray, list[str]]]) -> list[tuple[Chunk, np.ndarray, list[str]]]:
+        group = sorted(group, key=lambda g: (g[0].section, g[0].index))  # neighbours read as one text
+        chunks, audios, issues = [g[0] for g in group], [g[1] for g in group], [g[2] for g in group]
+        qa = self._speech_check(chunks, audios, issues, self.engine.sample_rate)
         for i, c in enumerate(chunks):
-            self._store(c, audios[i], issues_all[i], qa[i])
-        return audios, issues_all
+            k = self.key(c.text)
+            if audios[i] is group[i][1]:
+                self.cache.put_issues(k, issues[i])
+                if qa[i] is not None:
+                    self.cache.put_qa(k, qa[i])
+            else:
+                self._store(c, audios[i], issues[i], qa[i])
+        return list(zip(chunks, audios, issues))
 
     def verify_cached(self, chunks: list[Chunk], audios: list[np.ndarray]) -> tuple[list[np.ndarray], list[list[str]]]:
         """Speech-check cached chunks that were never checked (e.g. cached before checks were on).
@@ -387,6 +457,17 @@ class Synthesizer:
         if qa is not None:
             self.cache.put_qa(k, qa)
 
+    def _heard(self, text: str) -> str:
+        return Rules([(rep, pat, False) for rep, pat in self.respelled]).apply(text) if self.respelled else text
+
+    def check(self, text: str, audio: np.ndarray, sr: int):
+        """Speech check of one passage; a respelled word may be heard either way."""
+        real = self._heard(text)
+        sc = self.verifier.check(real, audio, sr)
+        if sc.bad and real != text:
+            return min((sc, self.verifier.check(text, audio, sr)), key=lambda s: (s.bad, s.cer))
+        return sc
+
     def _speech_check(self, chunks: list[Chunk], audios: list[np.ndarray], issues_all: list[list[str]],
                       sr: int) -> list[dict | None]:
         """Whisper check; regenerate chunks whose speech does not match the text. Mutates audios/issues.
@@ -395,17 +476,20 @@ class Synthesizer:
         """
         if self.verifier is None:
             return [None] * len(chunks)
-        scores = self.verifier.check_many([c.text for c in chunks], audios, sr)
+        scores = self.verifier.check_many([self._heard(c.text) for c in chunks], audios, sr)
         out: list[dict | None] = []
         for i, (c, sc) in enumerate(zip(chunks, scores)):
             self.qa_stats["checked"] += 1
+            if sc.bad and _speakable(c.text) and (len(chunks) > 1 or self.respelled):
+                # Several passages were heard as one recording: make sure the mistake is this one's.
+                sc = self.check(c.text, audios[i], sr)
             best_audio, best = audios[i], sc
             if sc.bad and _speakable(c.text):
                 self.qa_stats["redone"] += 1
                 for cand in self._alternatives(c):
                     if not cand.size:
                         continue
-                    cs = self.verifier.check(c.text, cand, self.engine.sample_rate)
+                    cs = self.check(c.text, cand, self.engine.sample_rate)
                     if (cs.bad, cs.cer) < (best.bad, best.cer):
                         best_audio, best = cand, cs
                     if not cs.bad:
@@ -455,6 +539,56 @@ class Synthesizer:
                     break
         best = min(attempts, key=lambda x: (len(x[1]), 0 if x[0].size else 1))
         return best
+
+
+class Feed:
+    """Hands out synthesised chunks in reading order while the engine works ahead, across chapters.
+
+    `take` returns the chunk asked for, producing until it is there. What the engine finished meanwhile waits
+    here (it is also in the cache), so an engine that decodes many passages together never runs dry at the end
+    of a chapter.
+    """
+
+    def __init__(self, synth: Synthesizer, chunks: list[Chunk]):
+        self.synth = synth
+        self._groups = synth.run(chunks) if chunks else iter(())
+        self._expected = {synth.key(c.text) for c in chunks}
+        self._ready: dict[str, tuple[np.ndarray, list[str]]] = {}
+        self._taken: dict[str, list[str]] = {}  # issues of chunks handed out (a repeated sentence asks again)
+        self.produced: list[tuple[Chunk, np.ndarray, list[str]]] = []  # since the caller last emptied it
+
+    def has(self, chunk: Chunk) -> bool:
+        """True when the chunk is still to come from here. Its audio may already be in the cache, not yet
+        checked: it must be taken from here all the same, or it would be checked twice and kept in memory."""
+        k = self.synth.key(chunk.text)
+        return k in self._expected or k in self._ready
+
+    def ready(self, chunk: Chunk) -> bool:
+        return self.synth.key(chunk.text) in self._ready
+
+    def take(self, chunk: Chunk) -> tuple[np.ndarray, list[str]]:
+        k = self.synth.key(chunk.text)
+        while k in self._expected and k not in self._ready:
+            group = next(self._groups, None)
+            if group is None:
+                break
+            for c, audio, issues in group:
+                key = self.synth.key(c.text)
+                self._ready[key] = (audio, issues)
+                self._expected.discard(key)
+            self.produced.extend(group)
+        if k in self._ready:
+            audio, issues = self._ready.pop(k)
+            self._taken[k] = issues
+            return audio, issues
+        if k in self._taken and (audio := self.synth.cached(chunk)) is not None:
+            return audio, self._taken[k]
+        # Not announced (its cached file turned out to be damaged) or it came out empty: make it now.
+        for group in self.synth.run([chunk]):
+            self.produced.extend(group)
+            _c, audio, issues = group[0]
+        self._taken[k] = issues
+        return audio, issues
 
 
 # ----------------------------------------------------------------------------- convert
@@ -583,7 +717,34 @@ def convert(book_path: Path, opts: ConvertOptions, sink: Emit, job_dir: Path | N
             return _run_job(prep, book_path, prep.opts, sink, job_dir)
 
 
-def _run_job(prep: Prepared, book_path: Path, opts: ConvertOptions, sink: Emit, job_dir: Path) -> dict:
+def resume(job_dir: Path, sink: Emit) -> dict:
+    """Run a job again from the plan in its folder: continue a stopped one, or rebuild a corrected audiobook."""
+    job_dir = Path(job_dir).expanduser().absolute()
+    with _sigterm_cancels():
+        try:
+            m4b.check_tools()
+            prep, book_path = jobplan.load(job_dir)
+        except BaseException as exc:
+            jobs.record_failure(job_dir, _describe(exc), state=_failure_state(exc))
+            raise
+        with jobs.job_lock(job_dir):
+            return _run_job(prep, book_path, prep.opts, sink, job_dir, resumed=True)
+
+
+def _needs_gpu(prep: Prepared, opts: ConvertOptions) -> bool:
+    """False when every passage is narrated and checked: only the assembly is left, which need not queue."""
+    synth = Synthesizer(opts.engine, opts.voice, prep.lang, opts.speed, lambda ev: None)
+    checks = opts.verify if opts.verify is not None else not synth.spec.deterministic
+    for p in prep.plans:
+        for c in p.chunks:
+            k = synth.key(c.text)
+            if not synth.cache.has(k) or (checks and synth.cache.qa(k) is None):
+                return True
+    return False
+
+
+def _run_job(prep: Prepared, book_path: Path, opts: ConvertOptions, sink: Emit, job_dir: Path,
+             resumed: bool = False) -> dict:
     book = prep.book
     try:
         (job_dir / "chapters").mkdir(parents=True, exist_ok=True)
@@ -596,6 +757,8 @@ def _run_job(prep: Prepared, book_path: Path, opts: ConvertOptions, sink: Emit, 
     try:
         emit({"event": jobs.RUN_START, "job_id": prep.job_id, "pid": os.getpid()})
         previous = jobs.read_state(job_dir)
+        if not resumed:
+            jobplan.save(job_dir, prep, book_path)
         prev_outputs = previous.get("outputs")
         owned = {str(o) for o in (prev_outputs if isinstance(prev_outputs, list) else []) if o}
         if previous.get("output"):
@@ -606,9 +769,15 @@ def _run_job(prep: Prepared, book_path: Path, opts: ConvertOptions, sink: Emit, 
                           job_id=prep.job_id, book=str(book_path),
                           title=book.title, author=book.author, lang=prep.lang, engine=opts.engine,
                           voice=opts.voice.label(), speed=opts.speed, state="queued", pid=os.getpid(),
-                          started=time.strftime("%Y-%m-%dT%H:%M:%S"), argv=sys.argv[1:])
+                          started=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                          argv=previous.get("argv", []) if resumed else sys.argv[1:])
         caffeinate = keep_awake()
-        with jobs.gpu_lock(on_wait=lambda: emit({"event": "queued", "message": "Another job is using the GPU; waiting."})):
+
+        def waiting(n: int) -> None:
+            emit({"event": "queued", "position": n,
+                  "message": "Next in the queue" if n == 1 else f"In the queue: {n} before this one"})
+
+        with jobs.gpu_lock(on_position=waiting) if _needs_gpu(prep, opts) else nullcontext():
             jobs.update_state(job_dir, state="running")
             result = _convert(book, book_path, opts, prep.plans, prep.lang, prep.job_id, job_dir, emit, owned)
         jobs.update_state(job_dir, state="done" if not result["verification_problems"] else "done_with_problems",
@@ -686,7 +855,7 @@ def _make_verifier(opts: ConvertOptions, spec, lang: str, emit: Emit):
 
 def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: set[str] | frozenset[str] = frozenset()) -> dict:
     t_start = time.monotonic()
-    synth = Synthesizer(opts.engine, opts.voice, lang, opts.speed, emit)
+    synth = Synthesizer(opts.engine, opts.voice, lang, opts.speed, emit, rules=opts.rules)
     spec = synth.spec
     synth.verifier = _make_verifier(opts, spec, lang, emit)
     tempo = 1.0 if spec.supports_speed else opts.speed
@@ -702,6 +871,7 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
     total_chars = sum(p.chars for p in plans)
     # Work left = distinct uncached chunks of the chapters that still have to be assembled.
     todo: dict[str, int] = {}
+    todo_chunks: list[Chunk] = []
     for _n, plan, _cp, _mp, _m, done_s in chapters:
         if done_s is not None:
             continue
@@ -709,6 +879,7 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
             k = keys[(plan.index, c.index)]
             if k not in todo and not synth.cache.has(k):
                 todo[k] = c.chars
+                todo_chunks.append(c)
     todo_chars = sum(todo.values())
     prior = saved_rate(spec.id, opts.voice.label())
     est_audio = total_chars * seconds_per_char(lang) / max(opts.speed, 0.1)
@@ -732,6 +903,7 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
     tracker = RateTracker(trim_outliers=not spec.deterministic)
     audio_tracker = RateTracker(trim_outliers=not spec.deterministic)  # audio seconds per wall second
     remaining_todo = todo_chars
+    feed = Feed(synth, todo_chunks)
     first_batch = True
     CALIBRATION_CHARS = 800
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="assemble")
@@ -748,6 +920,8 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
                 chars_done += plan.chars
                 emit({"event": "section_skip", "section": plan.index, "n": n, "title": plan.title,
                       "reason": "already assembled"})
+                emit({"event": "chapter_ready", "section": plan.index, "n": n, "title": plan.title,
+                      "path": str(chapter_path), "seconds": round(done_s, 1)})
                 continue
 
             emit({"event": "section_start", "section": plan.index, "n": n, "of": len(plans), "title": plan.title,
@@ -756,7 +930,7 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
             pending: list[int] = []
             unchecked: list[int] = []
             for i, c in enumerate(plan.chunks):
-                a = synth.cached(c)
+                a = None if feed.has(c) else synth.cached(c)
                 if a is None:
                     pending.append(i)
                 else:
@@ -773,24 +947,26 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
                     if iss:
                         emit({"event": "chunk_flagged", "section": plan.index, "chunk": i, "issues": iss,
                               "text": plan.chunks[i].text[:200]})
-            bs = max(1, spec.batch_size)
-            for b in range(0, len(pending), bs):
-                idxs = pending[b:b + bs]
-                batch = [plan.chunks[i] for i in idxs]
+            while pending:
                 t0 = time.monotonic()
-                audios, issues = synth.synthesize(batch)
+                idxs = [pending.pop(0)]
+                taken = [feed.take(plan.chunks[idxs[0]])]
+                while pending and feed.ready(plan.chunks[pending[0]]):
+                    idxs.append(pending.pop(0))
+                    taken.append(feed.take(plan.chunks[idxs[-1]]))
                 wall = time.monotonic() - t0
-                bchars = sum(c.chars for c in batch)
-                if first_batch:
+                # Speed counts what was made in that time, which may belong to later chapters.
+                made, feed.produced = feed.produced, []
+                if made and first_batch:
                     first_batch = False  # first call after load carries one-off overhead: not representative
-                else:
-                    tracker.add(bchars, wall)
-                    audio_tracker.add(sum(a.size for a in audios) / synth.sample_rate, wall)
-                chars_done += bchars
-                for i, a, iss in zip(idxs, audios, issues):
-                    k = keys[(plan.index, plan.chunks[i].index)]
-                    remaining_todo -= todo.pop(k, 0)
-                    fresh_issues[k] = iss
+                elif made:
+                    tracker.add(sum(c.chars for c, _a, _i in made), wall)
+                    audio_tracker.add(sum(a.size for _c, a, _i in made) / synth.sample_rate, wall)
+                for c, _a, _i in made:
+                    remaining_todo -= todo.pop(keys[(c.section, c.index)], 0)
+                chars_done += sum(plan.chunks[i].chars for i in idxs)
+                for i, (a, iss) in zip(idxs, taken):
+                    fresh_issues[keys[(plan.index, plan.chunks[i].index)]] = iss
                     pieces[i] = a
                     audio_done += a.size / synth.sample_rate
                     if iss:
@@ -830,6 +1006,9 @@ def _convert(book, book_path, opts, plans, lang, job_id, job_dir, emit, owned: s
                 (p is None or p.size == 0) and _speakable(c.text) for p, c in zip(pieces, plan.chunks))
             fut = pool.submit(_assemble_chapter, ready, sr, opts.pacing, tempo, chapter_path, manifest_path,
                               None if retry_later else manifest)
+            fut.add_done_callback(lambda f, n=n, plan=plan, path=chapter_path: None if f.cancelled() or f.exception()
+                                  else emit({"event": "chapter_ready", "section": plan.index, "n": n, "title": plan.title,
+                                             "path": str(path), "seconds": round(f.result(), 1)}))
             futures.append((n, fut))
             sections_meta.append({"n": n, "title": plan.title, "path": chapter_path, "seconds": None, "future": fut})
 
@@ -1008,12 +1187,13 @@ def sample(book_path: Path, opts: ConvertOptions, section: int | None, seconds: 
         if est >= seconds:
             break
     emit = _Emitter(sink, None)
-    with jobs.gpu_lock(on_wait=lambda: emit({"event": "queued", "message": "A conversion is using the GPU; waiting."})):
+    with jobs.gpu_lock(on_wait=lambda: emit({"event": "queued", "message": "A conversion is using the GPU; waiting."}),
+                       short=True):
         return _sample(book, book_path, opts, lang, all_secs, plan, chunks, out, emit)
 
 
 def _sample(book, book_path, opts, lang, all_secs, plan, chunks, out, emit) -> dict:
-    synth = Synthesizer(opts.engine, opts.voice, lang, opts.speed, emit)
+    synth = Synthesizer(opts.engine, opts.voice, lang, opts.speed, emit, rules=opts.rules)
     synth.verifier = _make_verifier(opts, synth.spec, lang, emit)
     chars_synth, wall, audio_synth = 0, 0.0, 0.0
     synth.ensure_loaded() if any(synth.cached(c) is None for c in chunks) else None
@@ -1025,16 +1205,14 @@ def _sample(book, book_path, opts, lang, all_secs, plan, chunks, out, emit) -> d
             pending.append(i)
         else:
             got[i] = a
-    bs = max(1, synth.spec.batch_size)  # same batching as convert, so the projection is representative
-    for b in range(0, len(pending), bs):
-        idxs = pending[b:b + bs]
-        t0 = time.monotonic()
-        audios, _ = synth.synthesize([chunks[i] for i in idxs])
-        wall += time.monotonic() - t0
-        for i, a in zip(idxs, audios):
-            got[i] = a
-            chars_synth += chunks[i].chars
-            audio_synth += a.size / synth.sample_rate
+    feed = Feed(synth, list({synth.key(chunks[i].text): chunks[i] for i in pending}.values()))
+    t0 = time.monotonic()
+    for i in pending:  # made the same way as convert, so the projection is representative
+        got[i], _ = feed.take(chunks[i])
+    wall = time.monotonic() - t0
+    for c, a, _ in feed.produced:
+        chars_synth += c.chars
+        audio_synth += a.size / synth.sample_rate
     pieces = [(got[i], c.is_heading, c.paragraph_end) for i, c in enumerate(chunks)]
     sr = synth.sample_rate
     tempo = 1.0 if synth.spec.supports_speed else opts.speed

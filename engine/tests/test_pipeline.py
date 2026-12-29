@@ -1060,7 +1060,7 @@ def _with_verifier(monkeypatch, verifier):
 def test_speech_check_regenerates_a_bad_chunk_and_keeps_the_good_take(tmp_path, monkeypatch, engine):
     engine.spec = dataclasses.replace(KOKORO, deterministic=False)
     target = "bakery opened its blue shutters"
-    v = FakeVerifier(lambda text, n: target in text and n == 0)  # bad first, fine on retry
+    v = FakeVerifier(lambda text, n: target in text and n < 2)  # bad in the group and alone, fine on retry
     _with_verifier(monkeypatch, v)
     book = make_book(tmp_path, monkeypatch)
     result, events = run(book, opts(verify=True))
@@ -1107,7 +1107,7 @@ def test_a_take_chosen_by_the_speech_check_is_judged_on_its_own_audio(tmp_path, 
         return None
 
     engine.audio = audio
-    _with_verifier(monkeypatch, FakeVerifier(lambda text, n: target in text and n == 0))
+    _with_verifier(monkeypatch, FakeVerifier(lambda text, n: target in text and n < 2))
     book = make_book(tmp_path, monkeypatch)
     result, events = run(book, opts(verify=True))
     assert len(takes) == 4 and [e["fixed"] for e in events if e["event"] == "qa_redo"] == [True]
@@ -1233,3 +1233,125 @@ def test_missing_ffmpeg_fails_before_any_narration(tmp_path, monkeypatch, engine
     with pytest.raises(m4b.FFmpegError, match="brew install ffmpeg"):
         run(book, opts())
     assert engine.calls == []  # no GPU time wasted
+
+
+# --- working ahead: passages decoded together, across chapters -------------------------------------
+
+def test_a_passage_blamed_by_the_group_check_but_fine_alone_is_kept(tmp_path, monkeypatch, engine):
+    engine.spec = dataclasses.replace(KOKORO, deterministic=False)
+    target = "bakery opened its blue shutters"
+    _with_verifier(monkeypatch, FakeVerifier(lambda text, n: target in text and n == 0))
+    result, events = run(make_book(tmp_path, monkeypatch), opts(verify=True))
+    assert not [e for e in events if e["event"] == "qa_redo"]
+    assert sum(1 for c in engine.calls if target in c) == 1 and result["flagged_chunks"] == 0
+
+
+class StreamEngine(FakeEngine):
+    """Finishes passages in reverse order within groups of four, like an engine that decodes several at once."""
+
+    def __init__(self, fail_after=None):
+        super().__init__(dataclasses.replace(KOKORO, deterministic=False))
+        self.fail_after = fail_after
+        self.streamed: list[list[str]] = []
+        self.singles: list[str] = []
+
+    def synthesize(self, texts, voice, lang, speed=1.0, seed=None):
+        self.singles += [t for t in texts if t not in WARMUP]
+        return super().synthesize(texts, voice, lang, speed, seed)
+
+    def stream(self, texts, voice, lang, speed=1.0):
+        self.streamed.append(list(texts))
+        n = 0
+        for b in range(0, len(texts), 4):
+            for i in reversed(range(b, min(b + 4, len(texts)))):
+                if self.fail_after is not None and n >= self.fail_after:
+                    raise RuntimeError("[metal::malloc] out of memory")
+                n += 1
+                yield i, super().synthesize([texts[i]], voice, lang, speed)[0]
+
+
+def _use(monkeypatch, eng):
+    monkeypatch.setattr(pipeline, "get_engine", lambda engine_id: eng)
+    return eng
+
+
+def _chapters(book, o):
+    d = job_dir_for(book, o) / "chapters"
+    return [file_digest(f) for f in sorted(d.glob("*.flac"))]
+
+
+def test_streamed_passages_end_up_in_the_right_place(tmp_path, monkeypatch, engine):
+    book = make_book(tmp_path, monkeypatch)
+    plain = dataclasses.replace(KOKORO, deterministic=False)
+    engine.spec = plain
+    run(book, opts(keep_work=True), tmp_path / "one")
+    want = [file_digest(f) for f in sorted((tmp_path / "one" / "chapters").glob("*.flac"))]
+    ChunkCache(paths.home() / "cache" / "chunks").clear()
+    eng = _use(monkeypatch, StreamEngine())
+    result, events = run(book, opts(keep_work=True), tmp_path / "two")
+    assert [file_digest(f) for f in sorted((tmp_path / "two" / "chapters").glob("*.flac"))] == want and len(want) >= 3
+    assert len(eng.streamed) == 1 and not eng.singles  # one supply for the whole book
+    done = [e["chars_done"] for e in events if e["event"] == "progress"]
+    assert done == sorted(done) and done[-1] == first(events, "job_start")["total_chars"]
+    assert [e["n"] for e in events if e["event"] == "section_start"] == list(range(len(want)))
+
+
+def test_a_failure_while_decoding_together_continues_one_at_a_time(tmp_path, monkeypatch):
+    eng = _use(monkeypatch, StreamEngine(fail_after=3))
+    result, events = run(make_book(tmp_path, monkeypatch), opts())
+    assert not result["verification_problems"]
+    assert any(e["event"] == "notice" and "one at a time" in e["message"] for e in events)
+    assert len(eng.calls) == len(set(eng.calls)) == len(eng.streamed[0])  # nothing twice, nothing lost
+
+
+def test_a_run_stopped_before_the_check_keeps_the_audio_and_checks_it_on_resume(tmp_path, monkeypatch):
+    eng = _use(monkeypatch, StreamEngine())
+
+    class Stops(FakeVerifier):
+        def check_many(self, texts, audios, sr):
+            raise Cancelled()
+
+    _with_verifier(monkeypatch, Stops(lambda text, n: False))
+    book = make_book(tmp_path, monkeypatch)
+    with pytest.raises(Cancelled):
+        run(book, opts(verify=True))
+    made = len(eng.calls)
+    assert made
+    v = FakeVerifier(lambda text, n: False)
+    _with_verifier(monkeypatch, v)
+    run(book, opts(verify=True))
+    assert len(eng.calls) == len(set(eng.calls)) == len(eng.streamed[0])  # the audio was not made again
+    assert set(v.checked) == set(eng.calls)  # and all of it was checked
+
+
+def test_a_sentence_repeated_across_the_book_is_made_once(tmp_path, monkeypatch):
+    eng = _use(monkeypatch, StreamEngine())
+    same = "The harbour was quiet and the fishing boats rocked gently against the stone wall."
+    result, _ = run(make_book(tmp_path, monkeypatch, paragraphs=[[same, PARAGRAPHS[0][0]], [same], [same]]), opts())
+    assert eng.calls.count(same) == 1 and not result["verification_problems"]
+
+
+def test_passages_made_ahead_are_checked_once_and_not_kept_in_memory(tmp_path, monkeypatch):
+    eng = _use(monkeypatch, StreamEngine())
+    v = FakeVerifier(lambda text, n: False)
+    _with_verifier(monkeypatch, v)
+    feeds = []
+    original = pipeline.Feed.__init__
+
+    def spy(self, *args):
+        original(self, *args)
+        feeds.append(self)
+
+    monkeypatch.setattr(pipeline.Feed, "__init__", spy)
+    run(make_book(tmp_path, monkeypatch), opts(verify=True))
+    assert sorted(v.checked) == sorted(eng.streamed[0])
+    assert not feeds[0]._ready and not feeds[0]._expected
+
+
+def test_a_passage_made_ahead_and_flagged_is_announced(tmp_path, monkeypatch):
+    _use(monkeypatch, StreamEngine())
+    target = "began to write her long reply"  # last chapter: made while the first is being read
+    _with_verifier(monkeypatch, FakeVerifier(lambda text, n: target in text))
+    result, events = run(make_book(tmp_path, monkeypatch), opts(verify=True))
+    flagged = [e for e in events if e["event"] == "chunk_flagged"]
+    assert [e["section"] for e in flagged] == [2] and result["flagged_chunks"] == 1

@@ -146,7 +146,7 @@ import Testing
     model.draft = BookDraft(url: URL(fileURLWithPath: "/b/pp.epub"), info: info, coverURL: nil)
 
     #expect(model.estimate == nil)
-    #expect(model.estimateSummary == "Run a benchmark or make a sample to get an estimate")
+    #expect(model.estimateSummary == "Make a sample to get an estimate")
 
     model.voiceSelection = VoiceSelection(engineId: "kokoro", presetId: "af_bella")
     // Engines not loaded yet: still no estimate.

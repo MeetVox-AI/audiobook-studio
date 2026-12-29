@@ -871,6 +871,14 @@ private struct DoneStep: View {
 struct SetupBanner: View {
     @Environment(AppModel.self) private var model
 
+    /// The setup was finished once, and now no model is on disk.
+    private var modelsWentMissing: Bool { model.settings.setupState == .completed && model.hasNoModels }
+
+    private var title: String {
+        if model.engineMissing { return "Finish setting up to start making audiobooks" }
+        return modelsWentMissing ? "The voice models are missing from this Mac" : "Download a voice to start making audiobooks"
+    }
+
     var body: some View {
         let flow = model.setup
         HStack(spacing: Theme.Space.m) {
@@ -893,9 +901,10 @@ struct SetupBanner: View {
             } else {
                 Image(systemName: "sparkles").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.engineMissing ? "Finish setting up to start making audiobooks" : "Download a voice to start making audiobooks")
-                        .font(.callout.weight(.semibold))
-                    Text("You see every download size first. Works offline afterwards.").font(.caption).foregroundStyle(.secondary)
+                    Text(title).font(.callout.weight(.semibold))
+                    Text(modelsWentMissing ? "A disk clean-up tool may have removed them. Your books and voices are safe."
+                         : "You see every download size first. Works offline afterwards.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Set Up…") { flow.present(from: model.engineMissing ? .welcome : .models) }

@@ -50,7 +50,7 @@ content-first, with glass reserved for the controls that float above content.
 - `AmbientBackground` — soft gradient background for screens.
 - `HeroBackdrop(image:)` — blurred, desaturated cover image fading into the background (book screen).
 - `ScreenHeader(title:subtitle:accessory:)` — large title at the top of a scrolling screen whose name is not
-  already the window title; `ScreenIntro(text:accessory:)` for screens whose name is (Models, Benchmark).
+  already the window title; `ScreenIntro(text:accessory:)` for screens whose name is (Models and Speed Test, in Settings).
 - `IconBadge(systemImage:tint:size:)` — symbol in a soft tinted rounded square (row icons).
 - `InlineBanner { }` — soft tinted banner for notes and warnings inside content.
 - `EmptyStateView(systemImage:title:message:actions:)` — centred empty state.
@@ -93,7 +93,8 @@ ScrollView {
   machine status as small cards, Cancel as a glass button.
 - **Job done**: celebratory but calm header (green check with a symbol effect), stat tiles, primary
   "Play" and "Open in Books" buttons.
-- **Jobs / Models / Benchmark / Settings**: list rows as cards with hover, state chips, consistent headers.
+- **Book, narrator**: three equal tiles, Fast / Balanced / Best (`NarrationQuality`); the engine name only shows as secondary text.
+- **Jobs / Models / Speed Test / Settings**: list rows as cards with hover, state chips, consistent headers.
 - **Settings > Languages**: one grouped-form row per registry language (native name headline, English name, an
   On/Off `Chip`, a one-line cost, a capsule Add / Remove button). A language no installed engine speaks shows the
   engine to install and an "Open Models" button. The Book screen shows `BookLanguageBanner` (an `InlineBanner`

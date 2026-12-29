@@ -34,6 +34,8 @@ private struct BookDraftScreen: View {
     /// Action to run once the licence sheet has fully closed (so a following alert can be shown).
     @State private var actionAfterLicense: BookPendingAction?
     @State private var slowWarning: BookSlowEngineWarning?
+    /// The slow-engine question is about every waiting book too.
+    @State private var warnedForAll = false
     @State private var dismissedBookErrorID: UUID?
     /// Section for "Make a 2-minute sample" (nil: the engine picks the first chapter).
     @State private var sampleSection: Int?
@@ -52,6 +54,8 @@ private struct BookDraftScreen: View {
                 if let error = model.bookError, error.id != dismissedBookErrorID {
                     BookErrorView(error: error) { dismissedBookErrorID = error.id }
                 }
+                WaitingBooksBanner(convertAll: { perform(.convertAll) },
+                                   isDisabled: isStartingConvert || model.bookBlocker(voice: model.voiceSelection, forConversion: true) != nil)
                 if let job = activeJobForBook {
                     activeJobBanner(job)
                 }
@@ -60,6 +64,7 @@ private struct BookDraftScreen: View {
                 }
                 BookHeaderView(draft: draft, cover: coverImage)
                 BookNarratorPanel(draft: draft)
+                if model.engineAPI >= 5 { BookPronunciationPanel(language: draft.language) }
                 BookSamplePanel(draft: draft, run: currentSample, section: $sampleSection,
                                 blocker: model.bookBlocker(voice: model.voiceSelection, forConversion: false),
                                 onStart: { perform(.sample(section: $0)) })
@@ -117,7 +122,7 @@ private struct BookDraftScreen: View {
             BookLicenseSheet(engine: request.engine) { actionAfterLicense = request.action }
         }
         .alert(slowWarning?.title ?? "", isPresented: slowWarningShown, presenting: slowWarning) { _ in
-            Button("Convert Anyway") { Task { await convert() } }
+            Button("Convert Anyway") { Task { await convert(all: warnedForAll) } }
                 .accessibilityLabel("Convert anyway")
             Button("Cancel", role: .cancel) {}
                 .accessibilityLabel("Cancel the conversion")
@@ -180,7 +185,7 @@ private struct BookDraftScreen: View {
     /// sample button's help).
     private func perform(_ action: BookPendingAction) {
         let voice = model.voiceSelection
-        guard model.bookBlocker(voice: voice, forConversion: action == .convert) == nil else { return }
+        guard model.bookBlocker(voice: voice, forConversion: action == .convert || action == .convertAll) == nil else { return }
         if case .sample = action, currentSample?.isRunning == true { return }
         if let engine = model.bookLicenseToAcknowledge(voice: voice) {
             licenseRequest = BookLicenseRequest(engine: engine, action: action)
@@ -191,23 +196,25 @@ private struct BookDraftScreen: View {
             guard let run = model.startBookSample(section: section) else { return }
             sampleRunID = run.id.uuidString
             sampleBookPath = draft.url.path
-        case .convert:
+        case .convert, .convertAll:
+            let all = action == .convertAll
             if let voice, let warning = model.bookSlowEngineWarning(voice: voice, chars: draft.includedChars) {
+                warnedForAll = all
                 slowWarning = warning
                 return
             }
-            Task { await convert() }
+            Task { await convert(all: all) }
         }
     }
 
     /// `convert --detach`; on success the model selects the job's screen.
-    private func convert() async {
+    private func convert(all: Bool) async {
         guard !isStartingConvert else { return }
         isStartingConvert = true
         convertError = nil
         defer { isStartingConvert = false }
         do {
-            try await model.startConvert()
+            if all { try await model.convertAllBooks() } else { try await model.startConvert() }
         } catch {
             convertError = EngineError(error)
         }

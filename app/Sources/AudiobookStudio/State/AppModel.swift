@@ -8,8 +8,24 @@ enum SidebarItem: Hashable, Sendable {
     case jobs
     case job(String)
     case voices
-    case models
-    case benchmark
+}
+
+/// The sections of the Settings window.
+enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
+    case general, voices, languages, models, speed, storage, about
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .voices: return "Voices"
+        case .languages: return "Languages"
+        case .models: return "Models"
+        case .speed: return "Speed Test"
+        case .storage: return "Storage"
+        case .about: return "About"
+        }
+    }
 }
 
 /// Engine data the app loads with one-shot commands (each has its own loading flag and error).
@@ -75,6 +91,8 @@ final class AppModel {
     // MARK: Navigation
 
     var selection: SidebarItem? = .newBook
+    /// The section the Settings window shows (`SettingsButton` sets it before opening the window).
+    var settingsSection: SettingsSection = .general
 
     // MARK: Engine data
 
@@ -107,6 +125,9 @@ final class AppModel {
     /// The book being prepared (nil until a book is opened). Edit in place: `model.draft?.toggle(3)`.
     /// Change the language with `setLanguage(_:)` so the voice follows.
     var draft: BookDraft?
+    /// Books opened together with the current one, prepared one after the other.
+    private(set) var waitingBooks: [URL] = []
+    private(set) var isConvertingAll = false
     private(set) var isInspecting = false
     /// `inspect` failure (e.g. a scanned PDF that needs OCR), shown inline on the New audiobook screen.
     private(set) var bookError: EngineError?
@@ -124,6 +145,8 @@ final class AppModel {
     private(set) var benchmarks: [BenchmarkRun] = []
     /// Live or replayed job monitors by job id. Create one with `attachMonitor(jobId:)`.
     private(set) var monitors: [String: JobMonitor] = [:]
+    /// Sentence corrections by job id (`openSentenceFixes`).
+    var sentenceFixes: [String: SentenceFixes] = [:]
     /// Model downloads in progress, by engine id.
     private(set) var modelDownloads: [String: ModelDownload] = [:]
     /// Voice ids with a download / remove / transcript update in progress
@@ -193,7 +216,8 @@ final class AppModel {
     var engineMissing: Bool { errors[.engines]?.engineMissing ?? false }
 
     /// The engine works but no voice model is on disk yet.
-    var hasNoModels: Bool { engineList != nil && !models.contains { $0.installed } }
+    /// (An empty list means it has not loaded yet: the engine always reports every model.)
+    var hasNoModels: Bool { engineList != nil && !models.isEmpty && !models.contains { $0.installed } }
 
     /// Something is left to set up: the engine, or the first voice model.
     var needsSetup: Bool { engineMissing || hasNoModels }
@@ -328,15 +352,15 @@ final class AppModel {
     func openWithPanel() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = AppModel.openableTypes
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.message = "Choose an EPUB or PDF book to turn into an audiobook."
+        panel.message = "Choose one or more EPUB or PDF books to turn into audiobooks."
         panel.prompt = "Open"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await openBook(url) }
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        handleDrop(panel.urls)
     }
 
-    /// Drag and drop onto the window: opens the first EPUB/PDF. Returns false when nothing could be opened.
+    /// Drag and drop onto the window: opens the first EPUB/PDF; the others wait for their turn. Returns false when nothing could be opened.
     @discardableResult
     func handleDrop(_ urls: [URL]) -> Bool {
         guard let url = urls.first(where: AppModel.canOpen) else {
@@ -346,8 +370,39 @@ final class AppModel {
             }
             return false
         }
+        for other in urls where AppModel.canOpen(other) && other != url && !waitingBooks.contains(other) {
+            waitingBooks.append(other)
+        }
+        waitingBooks.removeAll { $0 == url }
         Task { await openBook(url) }
         return true
+    }
+
+    /// Opens the next waiting book, if there is one.
+    func openNextWaitingBook() async {
+        guard !waitingBooks.isEmpty else { return }
+        await openBook(waitingBooks.removeFirst())
+    }
+
+    func forgetWaitingBooks() { waitingBooks = [] }
+
+    /// Converts the open book, then every waiting one with the engine's chapter suggestion: with this narrator when it
+    /// reads the book's language, else with that language's own default. Stops at a book that needs the person
+    /// (a problem, a licence to read, a failure): it stays open, showing why, and the others keep waiting.
+    func convertAllBooks() async throws {
+        guard !isConvertingAll else { return }
+        isConvertingAll = true
+        defer { isConvertingAll = false }
+        while draft != nil {
+            guard bookBlocker(voice: voiceSelection, forConversion: true) == nil,
+                  bookLicenseToAcknowledge(voice: voiceSelection) == nil else { return }
+            try await startConvert(openNext: false)
+            guard !waitingBooks.isEmpty else {
+                selection = .jobs
+                return
+            }
+            await openNextWaitingBook()
+        }
     }
 
     /// Clears the current book and stops its samples and voice previews that are still running (no screen
@@ -437,7 +492,8 @@ final class AppModel {
         guard let draft, let voice = voice ?? voiceSelection else { return nil }
         let out = scratchFolder("samples").appendingPathComponent("sample-\(UUID().uuidString).m4a")
         let request = SampleRequest(bookPath: draft.url.path, voice: voice, language: draft.language,
-                                    section: section, seconds: seconds, outputPath: out.path)
+                                    section: section, seconds: seconds, outputPath: out.path,
+                                    say: pronunciationArguments(for: draft.language))
         let run = SampleRun(kind: .sample, voice: voice, language: draft.language, section: section, outputURL: out,
                             bookPath: draft.url.path)
         run.onFinish = { [weak self] run in
@@ -469,6 +525,7 @@ final class AppModel {
     /// benchmarks and model downloads. Called when the app quits; conversions run detached and keep going.
     func stopScreenEngineWork() {
         for run in samples + benchmarks where run.isRunning { run.cancel() }
+        for fixes in sentenceFixes.values { fixes.cancel() }
         for task in modelDownloadTasks.values { task.cancel() }
         for task in languageTasks.values { task.cancel() }
     }
@@ -490,19 +547,21 @@ final class AppModel {
     /// output folder, bitrate and keep-work settings. Throws EngineError (e.g. "Not enough disk space ...":
     /// check `isDiskSpace` to show it prominently).
     @discardableResult
-    func startConvert(voice: VoiceSelection? = nil) async throws -> JobMonitor {
+    func startConvert(voice: VoiceSelection? = nil, openNext: Bool = true) async throws -> JobMonitor {
         guard let draft else { throw EngineError(message: "Open a book first.") }
         guard let voice = voice ?? voiceSelection else { throw EngineError(message: "Choose a voice first.") }
         guard draft.hasSelection else { throw EngineError(message: "Select at least one section to convert.") }
         let request = ConvertRequest(bookPath: draft.url.path, voice: voice, language: draft.language,
                                      sections: Array(draft.included), outputFolder: settings.outputFolder,
-                                     bitrateKbps: settings.bitrateKbps, keepWork: settings.keepWork)
+                                     bitrateKbps: settings.bitrateKbps, keepWork: settings.keepWork,
+                                     say: pronunciationArguments(for: draft.language))
         let placeholder = JobStatus(jobId: "", book: draft.url.path, title: draft.title, author: draft.author,
                                     lang: draft.language, engine: voice.engineId, voice: voice.voiceId,
                                     speed: voice.speed, state: JobState.queued.engineValue, jobDir: "")
         let monitor = try await launchDetached(request.arguments, placeholder: placeholder)
         // The book is now a job: "New audiobook" starts empty instead of reopening this book.
         closeBook()
+        if openNext { await openNextWaitingBook() }
         return monitor
     }
 
@@ -512,10 +571,13 @@ final class AppModel {
     /// (without running the engine) when that was skipped.
     @discardableResult
     func resumeJob(_ job: JobStatus) async throws -> JobMonitor {
-        guard let argv = job.argv, argv.first == "convert" else {
+        // With the job's own plan neither the arguments nor the book file are needed any more.
+        let planned = engineAPI >= 5 && job.hasPlan
+        let argv = job.argv ?? []
+        guard planned || argv.first == "convert" else {
             throw EngineError(message: "This job's settings were not recorded. Open the book and convert it again.")
         }
-        if job.hasRelativeBookPath, let book = job.book {
+        if !planned, job.hasRelativeBookPath, let book = job.book {
             throw EngineError(message: "This job was started from the terminal with the book path “\(book)”, relative to "
                 + "the folder it was started in. Resume it from the terminal in that folder, or open the book here and convert it again.")
         }
@@ -527,7 +589,8 @@ final class AppModel {
         }
         var placeholder = job
         placeholder.state = JobState.queued.engineValue
-        return try await launchDetached(argv.filter { $0 != "--detach" } + ["--detach"], placeholder: placeholder)
+        let args = planned ? ["resume", job.jobId] : argv.filter { $0 != "--detach" }
+        return try await launchDetached(args + ["--detach"], placeholder: placeholder)
     }
 
     /// Asks the engine to stop a job (`jobs cancel`). The monitor then receives the `cancelled` event.
@@ -651,6 +714,7 @@ final class AppModel {
 
     private func jobDidFinish() async {
         await refreshJobs()
+        for fixes in sentenceFixes.values { await fixes.reload() }   // a rebuilt audiobook has fewer flagged sentences
         await refreshEngines()  // a finished conversion updates the measured speeds
         await refreshCache()
         autoUpdateEngineIfNeeded()   // an engine update waiting for this conversion can run now

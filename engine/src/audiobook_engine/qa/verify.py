@@ -356,6 +356,25 @@ def to_16k(audio: np.ndarray, sr: int) -> np.ndarray:
 ZH_PROMPT = "以下是普通话的句子。"
 
 
+# Words that settle whether a passage is English or French (a quotation or a title in the other language).
+_COMMON = {
+    "en": frozenset("the and of to is was were that with for you he she they his her not have had this are be from "
+                    "but which what all would there been who my your it".split()),
+    "fr": frozenset("le la les des du et est était que qui dans pour pas vous il elle ils une sur avec ce cette ses "
+                    "son sa mais ne je nous au aux plus tout être".split()),
+}
+
+
+def other_language(text: str, lang: str) -> str | None:
+    """"en" for an English passage in a French book, "fr" for the reverse, else None."""
+    other = {"fr": "en", "en": "fr"}.get(lang)
+    if other is None:
+        return None
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    mine, theirs = (sum(w in _COMMON[x] for w in words) for x in (lang, other))
+    return other if theirs >= 2 and theirs > 2 * mine else None
+
+
 class Verifier:
     def __init__(self, lang: str, backend: str | None = None):
         self.lang = _code(lang)  # both recognisers take the bare ISO code: "pt-BR" -> "pt"
@@ -390,7 +409,18 @@ class Verifier:
     def check(self, expected: str, audio: np.ndarray, sr: int) -> Score:
         if audio.size == 0:
             return score(expected, "", self.lang)
-        return score(expected, self.transcribe(to_16k(audio, sr)), self.lang)
+        a16 = to_16k(audio, sr)
+        sc = score(expected, self.transcribe(a16), self.lang)
+        other = other_language(expected, self.lang) if sc.bad and self.backend == "whisper" else None
+        if other:  # an English sentence in a French book: heard as French, it can never match
+            own, self.lang = self.lang, other
+            try:
+                alt = score(expected, self.transcribe(a16), other)
+            finally:
+                self.lang = own
+            if not alt.bad:
+                return alt
+        return sc
 
     def check_many(self, texts: list[str], audios: list[np.ndarray], sr: int) -> list[Score]:
         """Pack consecutive chunks into ~27 s windows, one Whisper call per window."""

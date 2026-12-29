@@ -45,8 +45,8 @@ Streaming commands (read stdout line by line while running):
 
 ## Screens (single main window with a sidebar)
 
-Sidebar: "New audiobook" (drop zone), "Jobs" (list with live state, progress ring, ETA), "Voices", "Models",
-"Benchmark", and Settings (standard Settings scene, ⌘,).
+Sidebar: "New audiobook" (drop zone), "Jobs" (list with live state, progress ring, ETA), "Voices",
+and Settings (standard Settings scene, ⌘,), which also holds Models and the Speed Test.
 
 1. **Drop / open** — drag an .epub/.pdf onto the window or use Open (⌘O). Runs `inspect` (with `--cover-out`
    into a temp file). Errors shown inline (e.g. scanned PDF needs OCR).
@@ -55,7 +55,7 @@ Sidebar: "New audiobook" (drop zone), "Jobs" (list with live state, progress rin
    (Chapter / Front / Back), title, first words, estimated listening time, and the reason a section was unticked
    (e.g. "Project Gutenberg license text"). Front/back matter unticked by default. Totals bar: selected sections,
    characters, estimated audio length, and **estimated conversion time for the chosen engine** using the measured
-   rate from `engines.measured` ("On this Mac: ≈ 41 min"; if no measurement: "Run a benchmark or make a sample to
+   rate from `engines.measured` ("On this Mac: ≈ 41 min"; if no measurement: "Make a sample to
    get an estimate").
 3. **Voice** — engine picker (cards: name, licence badge with NON-COMMERCIAL warning, languages, speed on this
    Mac if measured, installed or "Download 6.2 GB"). Voice browser: filter by language/gender/engine/licence;
@@ -75,9 +75,9 @@ Sidebar: "New audiobook" (drop zone), "Jobs" (list with live state, progress rin
    events.jsonl for jobs in state running/queued (from `jobs list`).
 6. **Done** — summary (duration, chapters, size, total time, × real time, flagged chunks), verification problems if
    any, buttons: Play, Reveal in Finder, Open in Books (`open -a Books <m4b>`), Convert again with other settings.
-7. **Models** — list from `models list`: name, licence (non-commercial badge), size, installed state, Download /
+7. **Models** (in Settings) — list from `models list`: name, licence (non-commercial badge), size, installed state, Download /
    Remove buttons with progress (stream events).
-8. **Benchmark** — choose engine+voice+language → run → table of results history from `engines.measured`.
+8. **Speed Test** (in Settings) — choose engine+voice+language → run → table of results history from `engines.measured`.
 9. **Settings** — engine path (with "Test" button running `engines`), output folder (default: next to the book),
    AAC bitrate (64/96/128 kbps), default engine/voice per language, pacing (sentence/paragraph/chapter pauses —
    v1 may store only), notifications on/off.

@@ -16,7 +16,7 @@ struct BenchmarkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                ScreenIntro("A benchmark narrates a short fixed passage to measure how fast an engine and voice run on this Mac. Estimates use the latest measurement, from a benchmark, a sample or a finished conversion.")
+                ScreenIntro("Narrates a short passage to measure how fast a voice runs on this Mac. Time estimates use the latest speed measured, here or by a sample or a conversion.")
                 runCard
                 ForEach(model.benchmarks.prefix(5)) { run in
                     BenchmarkRunCard(run: run)
@@ -28,25 +28,14 @@ struct BenchmarkView: View {
             .screenWidth()
         }
         .background(AmbientBackground())
-        .navigationTitle("Benchmark")
+        .navigationTitle("Speed Test")
         .sheet(item: $pendingLicense) { request in
             // The sheet saves the acknowledgement itself, then the benchmark starts.
             BookLicenseSheet(engine: request.engine) {
                 model.startBenchmark(voice: request.voice, language: request.language)
             }
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { await model.refreshEngines() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(model.loading.contains(.engines))
-                .accessibilityLabel("Reload the measured speeds")
-                .help("Reload engines and the speeds measured on this Mac")
-            }
-        }
+        .task { await model.refreshEngines() }
     }
 
     // MARK: Run form
@@ -126,17 +115,17 @@ struct BenchmarkView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     Spacer(minLength: Theme.Space.s)
-                    Button("Open Models") { model.selection = .models }
+                    SettingsButton("Open Models", section: .models)
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
-                        .accessibilityLabel("Open the Models screen to download this model")
+                        .accessibilityLabel("Open Models to download this model")
                 }
             }
             .accessibilityElement(children: .contain)
         }
         if model.activeJobCount > 0 {
             InlineBanner(systemImage: "hourglass", tint: .secondary) {
-                Text("A conversion is running: the benchmark waits for the GPU and starts when it is free.")
+                Text("A conversion is running: the speed test waits and starts when it is free.")
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
@@ -147,14 +136,14 @@ struct BenchmarkView: View {
             Button {
                 if let choice = s.choice { runBenchmark(choice.selection, language: s.language) }
             } label: {
-                Label("Run Benchmark", systemImage: "speedometer")
+                Label("Run Speed Test", systemImage: "speedometer")
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             .disabled(s.choice == nil || running || installed == false)
-            .accessibilityLabel("Run the benchmark")
-            .help(running ? "A benchmark is already running" : "Narrates a short passage and measures the speed")
+            .accessibilityLabel("Run the speed test")
+            .help(running ? "A speed test is already running" : "Narrates a short passage and measures the speed")
             if let m = s.choice.flatMap({ c in model.engineList?.measured["\(c.selection.engineId)|\(c.selection.voiceId ?? "")"] }) {
                 Text("Last measured: \(Formatters.charsPerSecond(m.charsPerS))\(m.realtimeX.map { " · " + Formatters.realtime($0) } ?? "")")
                     .font(.callout)
@@ -239,7 +228,7 @@ struct BenchmarkView: View {
             }
         } content: {
             if rows.isEmpty {
-                Text("Nothing measured yet. Run a benchmark, make a sample or finish a conversion to record a speed.")
+                Text("Nothing measured yet. Run a speed test, make a sample or finish a conversion to record a speed.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -366,7 +355,7 @@ private struct BenchmarkRunCard: View {
                         }
                     }
                 case .failed:
-                    OpsErrorBox(error: run.error ?? EngineError(message: "The benchmark failed."))
+                    OpsErrorBox(error: run.error ?? EngineError(message: "The speed test failed."))
                 case .cancelled:
                     Label("Stopped before it finished.", systemImage: "stop.circle")
                         .foregroundStyle(.secondary)
@@ -381,7 +370,7 @@ private struct BenchmarkRunCard: View {
                         Button("Stop") { run.cancel() }
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
-                            .accessibilityLabel("Stop the benchmark")
+                            .accessibilityLabel("Stop the speed test")
                     }
                     .padding(Theme.Space.m)
                     .insetSurface()

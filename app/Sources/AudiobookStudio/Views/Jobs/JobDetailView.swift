@@ -58,9 +58,12 @@ private struct AttachKey: Hashable {
 
 /// The scrolling job screen for one monitor.
 private struct JobScreen: View {
+    @Environment(AppModel.self) private var model
     let monitor: JobMonitor
     let job: JobStatus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var canFix: Bool { monitor.state.producedOutput && model.canFixSentences && job?.hasPlan == true }
 
     var body: some View {
         ScrollView {
@@ -69,12 +72,18 @@ private struct JobScreen: View {
                 JobNotices(monitor: monitor)
                 if monitor.state.isActive {
                     JobProgressPanel(monitor: monitor)
+                    JobReadyChaptersCard(monitor: monitor)
                     JobRateChartCard(points: monitor.rateHistory, isLive: true)
                     JobQualityCard(monitor: monitor)
                     JobMachineStatusCard(monitor: monitor)
                 } else if monitor.state.producedOutput {
                     JobDonePanel(monitor: monitor, job: job)
-                    JobQualityCard(monitor: monitor)
+                    if let job, canFix {
+                        JobFixCard(job: job)
+                        JobQualityCard(monitor: monitor, listsFlagged: false)
+                    } else {
+                        JobQualityCard(monitor: monitor)
+                    }
                     if monitor.rateHistory.count > 1 {
                         JobRateChartCard(points: monitor.rateHistory, isLive: false)
                     }
@@ -93,6 +102,10 @@ private struct JobScreen: View {
         }
         // A finished audiobook (without problems) gets a faint green glow; everything else keeps the indigo one.
         .background(AmbientBackground(tint: monitor.state == .done ? Theme.success : Theme.accent))
+        // Here and not on the card: the card is empty until this has run. Again after a rebuild (the state changes).
+        .task(id: canFix ? "\(monitor.jobId) \(monitor.state)" : nil) {
+            if canFix { await model.openSentenceFixes(jobId: monitor.jobId).reload() }
+        }
     }
 }
 
@@ -187,7 +200,7 @@ private struct JobStoppedPanel: View {
             }
             if hasActions(state) {
                 JobsFlowLayout(spacing: Theme.Space.s + 2, lineSpacing: Theme.Space.s + 2) {
-                    if let job, state.canResume, job.argv != nil {
+                    if let job, state.canResume, job.argv != nil || job.hasPlan {
                         Button {
                             requestResume(job)
                         } label: {
@@ -226,7 +239,7 @@ private struct JobStoppedPanel: View {
     /// Resume, Convert Again or the resume spinner will show (the same conditions as the buttons in `body`).
     private func hasActions(_ state: JobState) -> Bool {
         guard let job else { return isResuming }
-        let canResume = state.canResume && job.argv != nil
+        let canResume = state.canResume && (job.argv != nil || job.hasPlan)
         let canConvertAgain = job.bookURL.map(FileActions.exists) ?? false
         return canResume || canConvertAgain || isResuming
     }

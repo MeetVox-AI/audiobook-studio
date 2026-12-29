@@ -94,6 +94,9 @@ class TTSEngine(Protocol):
                    seed: int | None = None) -> list[np.ndarray]:
         """Return one float32 mono waveform per input text, in order."""
 
+    # Optional: stream(texts, voice, lang, speed) yields (index, audio) as passages finish, in any order.
+    # Engines that decode several passages together have it; the pipeline then keeps them supplied.
+
     def settings_fingerprint(self) -> str:
         """Everything besides text/voice/speed that changes the audio (sampling params, checkpoint)."""
 
@@ -156,3 +159,17 @@ def check_preset(spec: EngineSpec, voice: VoiceChoice | None, also: Iterable[str
         how = " or a reference clip" if spec.supports_cloning else " (it cannot clone a reference clip)"
         raise EngineError(f"{spec.name} needs a preset voice{how}. {listing}")
     raise EngineError(f"Unknown voice '{voice.preset}' for {spec.name}. {listing}")
+
+
+FREED_MEMORY_KEPT = 3_000_000_000
+
+
+def limit_freed_memory() -> None:
+    """MLX keeps the memory it has finished with for later use, without a limit of its own: a long narration grew to
+    28 GB while using at most 18. Kept small, that memory is the Mac's again."""
+    try:
+        import mlx.core as mx
+
+        mx.set_cache_limit(FREED_MEMORY_KEPT)
+    except (ImportError, AttributeError):
+        pass  # nothing to limit

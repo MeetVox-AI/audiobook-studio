@@ -499,6 +499,8 @@ final class VoiceLab {
         /// nil: the engine's first chapter.
         var section: Int?
         var voice: VoiceSelection
+        /// Pronunciations in use: other ones, other audio.
+        var say: [String] = []
     }
 
     /// Length of a voice preview ("about 20 s").
@@ -751,7 +753,8 @@ extension AppModel {
     func voicePreviewKey(for voice: VoiceSelection) -> VoiceLab.PreviewKey? {
         guard let draft else { return nil }
         return VoiceLab.PreviewKey(bookPath: draft.url.path, language: draft.language,
-                                   section: voiceLab.previewSection(for: draft), voice: voice)
+                                   section: voiceLab.previewSection(for: draft), voice: voice,
+                                   say: pronunciationArguments(for: draft.language))
     }
 
     /// The preview of `voice` for the open book and section, if one was made or is being made.
