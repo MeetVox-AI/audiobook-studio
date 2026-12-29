@@ -17,6 +17,8 @@ struct AudiobookStudioApp: App {
             RootView()
                 .environment(appDelegate.model)
                 .environment(appDelegate.updater)
+                // Books opened from Finder go to the window that is there: by default each file adds one.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .commands {
             CommandGroup(replacing: .newItem) {

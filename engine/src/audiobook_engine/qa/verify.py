@@ -55,6 +55,9 @@ MAX_DELETION_RUN = 4    # words dropped in a row
 MAX_INSERTION_RUN = 5   # extra words in a row
 MIN_CHARS_FOR_RATE = 20  # below this, judge by absolute errors only
 MAX_ABS_ERRORS_SHORT = 6
+MAX_EXTRA_CHARS_SHORT = 3  # "The Harbour" heard as "The Harbour, Senbay": a word more, and this many letters more
+# Raised when the rules for tiny chunks get stricter: saved narration checked under older ones is checked again.
+SHORT_CHECK_VERSION = 2
 
 # Per language overrides (cer, deletion run, insertion run). en and fr use the constants above. The CJK runs
 # count characters (a dropped sentence is ~10+ characters), Korean's word runs are one longer because Korean
@@ -267,6 +270,7 @@ class Score:
     insertions: int
     max_deletion_run: int
     max_insertion_run: int
+    extra_words: int = 0      # words heard minus words in the text
     heard: str = ""
     lang: str = ""            # language code; selects the thresholds ("" = en/fr constants)
     variant_suspect: bool = False  # Chinese: looks like a script-variant mismatch, judged with a looser CER
@@ -282,7 +286,9 @@ class Score:
             # any transcription would count as "inserted", so no verdict.
             return False
         if self.chars < MIN_CHARS_FOR_RATE:
-            return self.errors >= max(MAX_ABS_ERRORS_SHORT, self.chars)  # tiny chunks: only gross failures
+            # Tiny chunks: gross failures, and words the narrator made up.
+            return (self.errors >= max(MAX_ABS_ERRORS_SHORT, self.chars)
+                    or (self.extra_words > 0 and self.insertions - self.deletions >= MAX_EXTRA_CHARS_SHORT))
         max_cer, del_run, ins_run = _PROFILES.get(self.lang, (MAX_CER, MAX_DELETION_RUN, MAX_INSERTION_RUN))
         if self.variant_suspect:
             max_cer = MAX_CER_VARIANT
@@ -295,6 +301,8 @@ class Score:
             pass
         else:
             d["variant_suspect"] = True
+        if self.chars < MIN_CHARS_FOR_RATE:
+            d["short_check"] = SHORT_CHECK_VERSION
         d["cer"] = round(self.cer, 3)
         d["bad"] = self.bad
         return d
@@ -310,6 +318,7 @@ def _score(char_ops: list[tuple[str, int]], chars: int, word_ops: list[tuple[str
                and (dl + ins) <= VARIANT_MAX_INDEL * chars)
     return Score(cer=(s + dl + ins) / max(chars, 1), chars=chars, substitutions=s, deletions=dl, insertions=ins,
                  max_deletion_run=_longest(word_ops, "D"), max_insertion_run=_longest(word_ops, "I"), heard=heard,
+                 extra_words=sum((o == "I") - (o == "D") for o, _ in word_ops),
                  lang=lang, variant_suspect=suspect)
 
 

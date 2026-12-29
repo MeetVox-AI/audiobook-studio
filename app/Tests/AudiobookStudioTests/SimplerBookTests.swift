@@ -16,7 +16,7 @@ private func makeModel(engine: String? = nil) throws -> (AppModel, () -> Void) {
 }
 
 @MainActor
-private func fill(_ model: AppModel, api: Int = 5, book: String = "inspect_en.json") throws {
+private func fill(_ model: AppModel, api: Int = AppModel.requiredEngineAPI, book: String = "inspect_en.json") throws {
     var list = try Fixtures.decode("engines.json", as: EngineList.self)
     list.api = api
     model.draft = BookDraft(url: URL(fileURLWithPath: "/b/one.epub"), info: try Fixtures.decode(book, as: BookInfo.self), coverURL: nil)
